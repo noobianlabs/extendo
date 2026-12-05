@@ -79,6 +79,19 @@ describe('a hand-edited key file', () => {
 });
 
 describe('resolving a provider', () => {
+  it('trims an environment endpoint and model, so a stray newline is not read as a bad key', () => {
+    const provider = resolveProvider(definition('openai'), {
+      OPENAI_API_KEY: SECRET, OPENAI_BASE_URL: ' https://stub.test/v1 \n', OPENAI_MODEL: ' gpt-4o\n',
+    }, undefined);
+    expect(provider).toMatchObject({ configured: true, baseUrl: 'https://stub.test/v1', model: 'gpt-4o' });
+  });
+
+  it('reports a broken key file on every provider instead of showing rows as unconfigured', () => {
+    const provider = resolveProvider(definition('deepseek'), {}, { apiKey: SECRET, savedAt: '' }, 'it is not valid JSON');
+    expect(provider).toMatchObject({ configured: true, problem: expect.stringContaining('The provider key file it is not valid JSON') });
+    expect(provider.problem).not.toContain(SECRET);
+  });
+
   it('refuses to reach for an environment key that cannot be a header value', () => {
     const provider = resolveProvider(definition('openai'), { OPENAI_API_KEY: 'sk-bad\nHeader-Injection: 1' }, undefined);
     expect(provider).toMatchObject({ configured: false, problem: expect.stringContaining('OPENAI_API_KEY is set but is not a usable key') });
@@ -137,6 +150,7 @@ describe('validating what a person types', () => {
 
   it('refuses a key with whitespace and an endpoint that is not a plain http(s) URL', () => {
     expect(() => normalizeKey('sk with space')).toThrow(/spaces/);
+    expect(() => normalizeKey('sk-key-with-\u2026')).toThrow(/printable ASCII/);
     expect(() => normalizeKey('   ')).toThrow(/Enter a key/);
     expect(() => normalizeBaseUrl('ftp://example.test')).toThrow(/http/);
     expect(() => normalizeBaseUrl('https://user:pass@example.test')).toThrow(/username or password/);

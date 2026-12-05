@@ -378,9 +378,8 @@ function SettingsContent({ settings, providers, theme, onTheme, onSave, onProvid
           </div>
           <p className={styles.help} id={`${id}-provider-note`}>
             {!provider?.configured ? <>
-              {'Add a key under API keys below'}
-              {provider?.env ? <>{', or set '}<code>{provider.env}</code>{' on the server and restart it.'}</> : '.'}
-              {providers.some((item) => item.id === 'demo' && item.configured) && ' Demo works without a key.'}
+              {'No key yet. Add one under API keys below'}
+              {provider?.env ? <>{', or set '}<code>{provider.env}</code>{' and restart.'}</> : '.'}
             </> : provider.id === 'demo' ? 'Demo runs locally without an API key.'
               : provider.source === 'environment' ? 'Connected through a key in the server environment.'
                 : 'Configured with a key stored on this machine.'}

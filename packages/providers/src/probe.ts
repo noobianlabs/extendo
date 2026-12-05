@@ -17,17 +17,17 @@ function text(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
-/** The provider's own words about a refusal, from the shapes chat and messages APIs use. */
+/** The provider's own words, from the shapes chat and messages APIs use for a refusal. */
+function providerMessage(body: unknown): string | undefined {
+  if (!body || typeof body !== 'object') return undefined;
+  const record = body as Record<string, unknown>;
+  const error = record.error;
+  const nested = error && typeof error === 'object' ? text((error as Record<string, unknown>).message) : text(error);
+  return nested ?? text(record.message) ?? text(record.detail);
+}
+
 function failureMessage(body: unknown, status: number): string {
-  if (body && typeof body === 'object') {
-    const record = body as Record<string, unknown>;
-    const error = record.error;
-    const nested = error && typeof error === 'object' ? text((error as Record<string, unknown>).message) : text(error);
-    const direct = text(record.message) ?? text(record.detail);
-    const message = nested ?? direct;
-    if (message) return message;
-  }
-  return `The provider answered HTTP ${status}`;
+  return providerMessage(body) ?? `The provider answered HTTP ${status}`;
 }
 
 function redact(value: string, key: string | undefined): string {
@@ -45,26 +45,30 @@ function networkMessage(error: unknown, timeoutMs: number): string {
 }
 
 /** Reads at most `MAX_BODY`, so a misbehaving endpoint cannot make this route buffer its whole answer. */
-async function readBody(response: Response): Promise<string> {
-  if (!response.body) return '';
+async function readBody(response: Response): Promise<{ body: string; truncated: boolean }> {
+  if (!response.body) return { body: '', truncated: false };
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let body = '';
   let size = 0;
+  let truncated = false;
   try {
     for (;;) {
       const next = await reader.read();
       if (next.done) break;
       size += next.value.byteLength;
       body += decoder.decode(next.value, { stream: true });
-      if (size >= MAX_BODY) break;
+      if (size >= MAX_BODY) {
+        truncated = true;
+        break;
+      }
     }
     body += decoder.decode();
   } finally {
     try { await reader.cancel(); } catch {}
     reader.releaseLock();
   }
-  return body.slice(0, MAX_BODY);
+  return { body: body.slice(0, MAX_BODY), truncated };
 }
 
 /** A 2xx only counts if it carries the completion the endpoint was asked for. */
@@ -107,7 +111,7 @@ export async function testProvider(provider: ResolvedProvider, options: ProbeOpt
         ? { model: provider.model, max_tokens: 1, messages: [{ role: 'user', content: 'ping' }] }
         : { model: provider.model, messages: [{ role: 'user', content: 'ping' }], stream: false }),
     });
-    const raw = await readBody(response);
+    const { body: raw, truncated } = await readBody(response);
     let body: unknown;
     try { body = JSON.parse(raw); }
     catch { body = raw.trim().slice(0, MAX_MESSAGE); }
@@ -118,10 +122,11 @@ export async function testProvider(provider: ResolvedProvider, options: ProbeOpt
       };
     }
     if (!completed(anthropic, body)) {
-      return {
-        ok: false, status: response.status, latencyMs: elapsed(),
-        error: redact(`The endpoint answered HTTP ${response.status} without a completion`, provider.apiKey),
-      };
+      const own = providerMessage(body);
+      const reason = truncated
+        ? `The endpoint answered HTTP ${response.status} with more than ${Math.round(MAX_BODY / 1024)} KB, so the answer could not be checked`
+        : own ?? `The endpoint answered HTTP ${response.status} without a completion`;
+      return { ok: false, status: response.status, latencyMs: elapsed(), error: redact(reason, provider.apiKey) };
     }
     const answered = body && typeof body === 'object' ? text((body as Record<string, unknown>).model) : undefined;
     return {

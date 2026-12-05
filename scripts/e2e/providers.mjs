@@ -88,10 +88,25 @@ async function resultInView(page, label) {
     }
     const box = result.getBoundingClientRect();
     const view = (scroller && scroller !== document.body ? scroller : document.documentElement).getBoundingClientRect();
-    return { found: true, inside: box.top >= view.top - 0.5 && box.bottom <= view.bottom + 0.5, top: Math.round(box.top), bottom: Math.round(box.bottom), viewTop: Math.round(view.top), viewBottom: Math.round(view.bottom) };
+    return {
+      found: true,
+      inside: box.top >= view.top + 7 && box.bottom <= view.bottom - 7,
+      gap: Math.round(view.bottom - box.bottom),
+      top: Math.round(box.top), bottom: Math.round(box.bottom),
+      viewTop: Math.round(view.top), viewBottom: Math.round(view.bottom),
+    };
   });
   check(facts.found && facts.inside,
-    `${label}: the result line is visible without scrolling (${facts.top}–${facts.bottom} inside ${facts.viewTop}–${facts.viewBottom})`);
+    `${label}: the result line is fully visible with room to spare (${facts.top}–${facts.bottom} inside ${facts.viewTop}–${facts.viewBottom}, ${facts.gap}px above the footer)`);
+}
+
+/** Waits until the local endpoint has seen another request, so Enter is proven by the wire. */
+async function untilCalls(stub, count) {
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    if (stub.state.calls.length >= count) return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  throw new Error(`The endpoint saw ${stub.state.calls.length} requests, expected ${count}`);
 }
 
 /** The key must not be in the markup, in any input's value, or in anything the page kept. */
@@ -174,6 +189,12 @@ async function main() {
     check(answered?.key === KEY, 'the test request reached the endpoint with the stored key');
     check(JSON.stringify(answered?.body) === JSON.stringify({ model: STUB_MODEL, messages: [{ role: 'user', content: 'ping' }], stream: false }),
       'the test is one minimal request: ' + JSON.stringify(answered?.body));
+    const calls = stub.state.calls.length;
+    await dialog.getByRole('button', { name: 'Test connection' }).focus();
+    await page.keyboard.press('Enter');
+    await untilCalls(stub, calls + 1);
+    check(true, 'Enter on the focused Test connection button runs the test');
+
     await settle(page, 300);
     await shot(page, '01-1440-dark-configured');
     await layout(page, '1440 dark');
@@ -187,7 +208,7 @@ async function main() {
     await shot(page, '02-1440-dark-refused');
 
     await dialog.getByRole('button', { name: 'Remove key' }).click();
-    await dialog.getByText('Remove the stored key?').waitFor();
+    await dialog.getByText('Remove the saved key and endpoint?').waitFor();
     await dialog.getByRole('button', { name: 'Keep' }).click();
     check(await dialog.getByText(`Ending ••••${KEY.slice(-4)}`).count() === 1, 'removing a key asks first, and keeping it leaves the key configured');
     check(await (await fetch(app.url + '/api/providers')).json()

@@ -89,15 +89,22 @@ function usable(value: string): boolean {
   catch { return false; }
 }
 
+/** A key that is not printable ASCII cannot be a header value, whatever the provider would accept. */
+function printableAscii(value: string): boolean {
+  return /^[\x20-\x7e]+$/.test(value.trim());
+}
+
 /**
  * The environment wins over the stored value, field by field. An environment key that cannot be a
  * header value is reported as a problem and never reached for by an adapter, so it cannot surface in
- * a transport error either.
+ * a transport error either. An environment value is trimmed like a stored one, because `OPENAI_MODEL=$(cat f)`
+ * carries its newline into the request and would read as a bad key later.
  */
 export function resolveProvider(
   definition: ProviderDefinition,
   env: NodeJS.ProcessEnv = {},
   stored: StoredCredential | undefined = undefined,
+  broken: string | undefined = undefined,
 ): ResolvedProvider {
   if (!definition.accepts.apiKey) {
     return { id: definition.id, name: definition.name, model: definition.model, configured: true, fields: definition.accepts };
@@ -107,13 +114,15 @@ export function resolveProvider(
   const storedKey = stored?.apiKey?.trim() || undefined;
   const apiKey = envUsable ? fromEnvironment!.trim() : storedKey;
   const baseUrl = definition.accepts.baseUrl
-    ? environment(env, definition.env.baseUrl) ?? (stored?.baseUrl?.trim() || undefined) ?? definition.baseUrl
+    ? environment(env, definition.env.baseUrl)?.trim() ?? (stored?.baseUrl?.trim() || undefined) ?? definition.baseUrl
     : undefined;
-  const model = environment(env, definition.env.model) ?? (stored?.model?.trim() || undefined) ?? definition.model;
-  const problem = fromEnvironment && !envUsable
-    ? `${definition.env.key} is set but is not a usable key (it carries whitespace or control characters)`
-      + (storedKey ? '; the stored key is used instead' : '')
-    : undefined;
+  const model = environment(env, definition.env.model)?.trim() ?? (stored?.model?.trim() || undefined) ?? definition.model;
+  const problem = broken
+    ? `The provider key file ${broken}; fix or delete it, and any key stored in it will be used again.`
+    : fromEnvironment && !envUsable
+      ? `${definition.env.key} is set but is not a usable key (it carries whitespace or control characters)`
+        + (storedKey ? '; the stored key is used instead' : '')
+      : undefined;
   return {
     id: definition.id,
     name: definition.name,
@@ -128,8 +137,12 @@ export function resolveProvider(
   };
 }
 
-export function resolveProviders(env: NodeJS.ProcessEnv = {}, stored: Record<string, StoredCredential> = {}): ResolvedProvider[] {
-  return providerDefinitions.map((definition) => resolveProvider(definition, env, stored[definition.id]));
+export function resolveProviders(
+  env: NodeJS.ProcessEnv = {},
+  stored: Record<string, StoredCredential> = {},
+  broken: string | undefined = undefined,
+): ResolvedProvider[] {
+  return providerDefinitions.map((definition) => resolveProvider(definition, env, stored[definition.id], broken));
 }
 
 /** A key as typed: no surrounding whitespace, nothing that would break an authorization header. */
@@ -138,6 +151,7 @@ export function normalizeKey(value: string): string {
   if (!key) throw new Error('Enter a key');
   if (key.length > 512) throw new Error('That key is too long');
   if (/[\s\u0000-\u001f\u007f]/.test(key)) throw new Error('A key cannot contain spaces or control characters');
+  if (!printableAscii(key)) throw new Error('A key must be printable ASCII');
   return key;
 }
 
@@ -223,6 +237,11 @@ export class CredentialStore implements StoredStore {
 
   read(): Record<string, StoredCredential> {
     return this.load().stored;
+  }
+
+  /** Why the file cannot be trusted, when it cannot: the panel says so instead of showing empty rows. */
+  broken(): string | undefined {
+    return this.load().broken;
   }
 
   get(id: string): StoredCredential | undefined {

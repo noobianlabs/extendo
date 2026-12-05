@@ -21,8 +21,9 @@ export async function testProviderConnection(id: string): Promise<ProviderTest> 
 /** A sentence about a result, with the parts the substrate measured kept in mono. */
 type Feedback = { tone: 'ok' | 'fail' | 'note'; lead?: string; text: string; detail?: string };
 
-function stateLabel(provider: ProviderInfo): { text: string; tone: 'local' | 'environment' | 'stored' | 'none' } {
+function stateLabel(provider: ProviderInfo): { text: string; tone: 'local' | 'environment' | 'stored' | 'none' | 'problem' } {
   if (provider.id === 'demo') return { text: 'Local, no key', tone: 'local' };
+  if (provider.problem && !provider.configured) return { text: 'Key unusable', tone: 'problem' };
   if (provider.source === 'environment') {
     return { text: provider.hint ? `Environment · ${provider.hint}` : 'Environment', tone: 'environment' };
   }
@@ -118,9 +119,20 @@ function ProviderRow({ provider, open, disabled, onToggle, onProviders }: {
     }
   }
 
-  /** Enter inside a provider field saves that provider rather than the model form around it. */
-  function enter(event: KeyboardEvent<HTMLDivElement>) {
+  /**
+   * Enter inside a provider field saves that provider rather than the model form around it. Only a text
+   * field is intercepted: a button keeps the Enter the browser gives it, or a keyboard user could not
+   * press Test connection. Escape backs out of the confirm instead of closing Settings.
+   */
+  function keys(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key === 'Escape' && confirming) {
+      event.preventDefault();
+      event.stopPropagation();
+      setConfirming(false);
+      return;
+    }
     if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+    if (!(event.target instanceof HTMLInputElement)) return;
     event.preventDefault();
     if (canSave) void run('save');
   }
@@ -136,14 +148,11 @@ function ProviderRow({ provider, open, disabled, onToggle, onProviders }: {
       </span>
       <ChevronDown size={14} aria-hidden="true" className={styles.chevron} />
     </button>
-    {open && <div className={styles.providerBody} id={panelId} onKeyDown={enter}>
+    {open && <div className={styles.providerBody} id={panelId} onKeyDown={keys}>
       <p className={styles.providerFacts}>
         {provider.id} · {provider.model}{fields.baseUrl && provider.baseUrl ? ` · ${provider.baseUrl}` : ''}
       </p>
-      {provider.problem && <p className={styles.providerResult} data-tone="fail" role="status">
-        <span className={styles.stateDot} aria-hidden="true" />
-        <span className={styles.resultText}>{provider.problem}</span>
-      </p>}
+      {provider.problem && <p role="status" className={styles.error}><CircleAlert size={15} />{provider.problem}</p>}
       {provider.id === 'demo'
         ? <p className={styles.help}>The demo is scripted, runs locally, and needs no key. Every thread works on it when nothing else is configured.</p>
         : <>
@@ -173,7 +182,7 @@ function ProviderRow({ provider, open, disabled, onToggle, onProviders }: {
           <div className={styles.providerActions}>
             {confirming
               ? <>
-                <span className={styles.confirmText}>Remove the stored key?</span>
+                <span className={styles.confirmText}>Remove the saved key and endpoint?</span>
                 <button type="button" className={styles.destructive} disabled={Boolean(busy)}
                   onClick={() => { setConfirming(false); void run('remove'); }}>Remove</button>
                 <button type="button" className={styles.secondary} disabled={Boolean(busy)}

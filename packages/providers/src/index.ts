@@ -1,8 +1,8 @@
 import type { Plugin, Provider, ProviderInfo, ProviderTest, Registry } from '@extendo/contracts';
 import { anthropicProvider } from './anthropic.js';
 import {
-  isChatProvider, normalizeBaseUrl, normalizeKey, normalizeModel, providerDefinition, providerDefinitions,
-  publicInfo, resolveProvider, resolveProviders,
+  CredentialStore, isChatProvider, normalizeBaseUrl, normalizeKey, normalizeModel, providerDefinition,
+  providerDefinitions, publicInfo, resolveProvider, resolveProviders,
   type ChatProviderId, type ResolvedProvider, type StoredCredential, type StoredStore,
 } from './credentials.js';
 import { demoProvider } from './demo.js';
@@ -72,7 +72,7 @@ export function providersPlugin(options: ProvidersOptions = {}): Plugin {
       function resolve(id: string): ResolvedProvider {
         const definition = providerDefinition(id);
         if (!definition) throw new Error('Unknown provider');
-        return resolveProvider(definition, env, options.store?.get(id));
+        return resolveProvider(definition, env, options.store?.get(id), broken());
       }
 
       function adapter(provider: ResolvedProvider): Provider | undefined {
@@ -103,7 +103,8 @@ export function providersPlugin(options: ProvidersOptions = {}): Plugin {
         }
       }
 
-      const list = () => resolveProviders(env, options.store?.read() ?? {}).map(publicInfo);
+      const broken = () => (options.store instanceof CredentialStore ? options.store.broken() : undefined);
+      const list = () => resolveProviders(env, options.store?.read() ?? {}, broken()).map(publicInfo);
 
       const config: ProviderConfig = {
         list,
@@ -134,15 +135,7 @@ export function providersPlugin(options: ProvidersOptions = {}): Plugin {
         },
         remove(id) {
           if (!providerDefinition(id)) throw new Error('Unknown provider');
-          const existing = options.store?.get(id);
-          if (existing && (existing.baseUrl || existing.model)) {
-            options.store?.save(id, {
-              ...(existing.baseUrl ? { baseUrl: existing.baseUrl } : {}),
-              ...(existing.model ? { model: existing.model } : {}),
-            });
-          } else {
-            options.store?.remove(id);
-          }
+          options.store?.remove(id);
           sync();
           return list();
         },

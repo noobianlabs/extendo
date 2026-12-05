@@ -91,6 +91,21 @@ describe('test connection', () => {
     expect(noContent).toMatchObject({ ok: false, status: 200 });
   });
 
+  it('repeats the provider’s own words when a 200 carries an error instead of a completion', async () => {
+    const envelope = await testProvider(reasoning('openai'), {
+      fetch: (async () => new Response(JSON.stringify({ error: { message: 'invalid authentication credentials' } }), { status: 200 })) as typeof globalThis.fetch,
+    });
+    expect(envelope).toMatchObject({ ok: false, status: 200, error: 'invalid authentication credentials' });
+
+    const oversized = await testProvider(reasoning('openai'), {
+      fetch: (async () => new Response(JSON.stringify({ model: 'm', choices: [{ message: { content: 'p'.repeat(90_000) } }] }), { status: 200 })) as typeof globalThis.fetch,
+    });
+    expect(oversized).toMatchObject({
+      ok: false, status: 200,
+      error: 'The endpoint answered HTTP 200 with more than 64 KB, so the answer could not be checked',
+    });
+  });
+
   it('redacts a key the endpoint echoes back as its model name, and bounds what it returns', async () => {
     const echoed = await testProvider(reasoning('openai'), {
       fetch: (async () => new Response(JSON.stringify({

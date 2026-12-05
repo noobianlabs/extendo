@@ -110,6 +110,7 @@
   min-block-size: 0;
   overflow-y: auto;
   padding: var(--space-4);
+  scroll-padding-block-end: var(--space-3);
 }
 
 .field {
@@ -579,7 +580,7 @@
   gap: var(--space-3);
   min-inline-size: 0;
   padding-block-start: var(--space-5);
-  border-block-start: var(--hairline) solid var(--border-1);
+  border-block-start: var(--hairline) solid var(--border-2);
 }
 
 .providerTitle {
@@ -620,10 +621,8 @@
   text-align: start;
 }
 
-/* The ring is drawn inside the row so the list's edges cannot clip it to a single underline. */
-.providerToggle:focus-visible {
-  outline-offset: -2px;
-}
+/* The ring is drawn inside the row so the list's edges cannot clip it to a single underline; the
+   .modal prefix outranks the dialog's own `.modal :is(button, input, select):focus-visible` rule. */
 
 .providerName {
   flex: 1;
@@ -802,5 +801,38 @@
   .providerToggle,
   .providerActions > button {
     min-block-size: 40px;
+  }
+}
+/* An inset ring: the row sits inside a list whose edges must not clip the focus state. */
+.modal .providerToggle:focus-visible {
+  outline-offset: -2px;
+}
+
+.providerToggle:active:not(:disabled) {
+  transform: scale(var(--press-scale));
+  transition-duration: var(--dur-press);
+}
+
+.providerState[data-tone="problem"] {
+  color: var(--destructive);
+}
+
+.providerState[data-tone="problem"] .stateDot {
+  background: var(--destructive);
+}
+
+@media (max-width: 760px) {
+  .providerActions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .providerActions > button {
+    inline-size: 100%;
+  }
+
+  .providerActions > button:nth-of-type(3),
+  .confirmText {
+    grid-column: 1 / -1;
   }
 }

@@ -234,7 +234,7 @@ describe('the Providers panel’s API', () => {
     expect(await (await put('deepseek', { apiKey: KEY, baseUrl: 'ftp://example.test' })).json()).toEqual({
       error: 'The base URL must start with http:// or https://',
     });
-    expect(await (await put('deepseek', { apiKey: KEY, configured: true })).json()).toMatchObject({ error: expect.stringContaining('configured') });
+    expect(await (await put('deepseek', { apiKey: KEY, configured: true })).json()).toEqual({ error: 'Unrecognized field in the request body' });
     expect((await providers()).find(({ id }) => id === 'deepseek')).toMatchObject({ configured: false });
   });
 
@@ -261,7 +261,7 @@ describe('the Providers panel’s API', () => {
     expect(readFileSync(join(directory, 'sessions', `${thread.sessionId}.jsonl`), 'utf8')).not.toContain(KEY);
 
     const removed = await (await fetch(`${server.url}/api/providers/openai`, { method: 'DELETE' })).json() as ProviderInfo[];
-    expect(removed.find(({ id }) => id === 'openai')).toMatchObject({ configured: false, baseUrl: `${stub.url}/v1` });
+    expect(removed.find(({ id }) => id === 'openai')).toMatchObject({ configured: false, baseUrl: 'https://api.openai.com/v1' });
     expect(registry()).not.toContain('openai');
     const refused = await fetch(server.url + '/api/threads', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ provider: 'openai' }),
@@ -306,7 +306,7 @@ describe('the Providers panel’s API', () => {
       expect(response.status).toBeGreaterThanOrEqual(400);
       expect(body).not.toContain(KEY);
     }
-    expect(await (await put('deepseek', { apiKey: KEY, configured: true })).json()).toEqual({ error: 'Unrecognized key: "configured"' });
+    expect(await (await put('deepseek', { apiKey: KEY, configured: true })).json()).toEqual({ error: 'Unrecognized field in the request body' });
   });
 
   it('never writes the key to stdout or the console', async () => {

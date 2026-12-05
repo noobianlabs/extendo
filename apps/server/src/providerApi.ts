@@ -20,7 +20,11 @@ async function body<T>(read: () => Promise<unknown>, schema: z.ZodType<T>): Prom
   const parsed = schema.safeParse(value);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
-    const detail = issue ? [issue.path.join('.'), issue.message].filter(Boolean).join(': ') : '';
+    // An unrecognised field name is echoed verbatim by zod, and a field name could be anything typed
+    // into it; the person only needs to know a field they sent is not one this route accepts.
+    const detail = issue
+      ? issue.code === 'unrecognized_keys' ? 'Unrecognized field in the request body' : [issue.path.join('.'), issue.message].filter(Boolean).join(': ')
+      : '';
     throw new HTTPException(400, { message: detail || 'Invalid request' });
   }
   return parsed.data;
