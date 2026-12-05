@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -62,5 +62,6 @@ export async function settle(page, ms = 240) {
 }
 
 export function launch() {
-  return chromium.launch();
+  const executablePath = process.env.EXTENDO_CHROMIUM ?? (existsSync('/usr/local/bin/chromium') ? '/usr/local/bin/chromium' : undefined);
+  return chromium.launch(executablePath ? { executablePath } : {});
 }

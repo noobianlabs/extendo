@@ -220,6 +220,22 @@ describe('CrewService', () => {
     await crew.close();
   });
 
+  it('gives a worker its captain’s provider and model', async () => {
+    const bench = makeBench();
+    const { crew, started } = crewOf(bench);
+    await crew.whenReady();
+    const captain = bench.workspace.createThread(bench.sessions, bench.project, {
+      title: 'Run the copy crew', provider: 'deepseek', model: 'deepseek-reasoner', role: 'captain',
+    });
+
+    const created = await crew.create(row(bench, captain.id), { title: 'Tighten the copy', brief: 'Make it shorter.' });
+    expect(row(bench, created.threadId)).toMatchObject({
+      provider: 'deepseek', model: 'deepseek-reasoner', role: 'worker', captainId: captain.id,
+    });
+    expect(started[0]?.options).toMatchObject({ provider: 'deepseek', model: 'deepseek-reasoner' });
+    await crew.close();
+  });
+
   it('archives a worker without deleting its branch', async () => {
     const bench = makeBench();
     const { crew, agent, cancelled } = crewOf(bench);

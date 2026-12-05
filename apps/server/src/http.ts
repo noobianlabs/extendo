@@ -68,7 +68,6 @@ export function createHttpApp(runtime: Runtime, options: HttpOptions = {}): Hono
   });
 
   app.get('/api/health', (c) => c.json({ ok: true }));
-  app.get('/api/providers', (c) => c.json(runtime.providers()));
   app.get('/api/projects', (c) => c.json(workspace.projects()));
   app.post('/api/projects', async (c) => {
     const input = await body(() => c.req.json(), projectInput);

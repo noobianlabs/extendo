@@ -43,9 +43,18 @@ installed and signed in, and when either is missing the panel says what is missi
 button that cannot work. The web console reads existing pull requests through `gh` when it runs against
 a real repository, and a failed read leaves the card out rather than blocking the thread.
 
+Bring your own model from inside the app. **Settings → Providers** lists DeepSeek, any OpenAI-compatible
+endpoint (base URL, model, and key), and Anthropic, with the state each one is really in. Paste a key,
+press **Test connection**, and the panel makes one real request and reports the model that answered and
+how long it took, or the provider's own refusal. A key lives in `$EXTENDO_HOME/secrets.json` at mode
+0600, is never returned by any route, never written to a session log, and never printed; the panel only
+ever shows its last four characters. An environment variable (`DEEPSEEK_API_KEY`,
+`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) still wins over a stored key, and the panel says so when it does.
+With no key configured, everything runs on the scripted demo provider.
+
 Extendo listens on loopback, stores workspace and session data under `~/.extendo` unless `EXTENDO_HOME`
-is set, and does not store provider keys in the workspace. Shell commands run as your user and are not
-sandboxed. Review every write or shell approval before allowing it.
+is set, and stores provider keys only in that home directory, never in a workspace. Shell commands run as
+your user and are not sandboxed. Review every write or shell approval before allowing it.
 
 ## Running behind a proxy or tunnel
 

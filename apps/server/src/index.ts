@@ -7,12 +7,14 @@ import { createCrewApp } from './crewApi.js';
 import { createExtensionApp } from './extensionApi.js';
 import { createSourceApp } from './gitApi.js';
 import { createHttpApp, type HttpOptions } from './http.js';
+import { createProviderApp } from './providerApi.js';
 import { resolveOriginPolicy } from './origin.js';
 import { createRuntime, type Runtime, type RuntimeOptions } from './runtime.js';
 import { attachRpc } from './ws.js';
 
 export * from './runtime.js';
 export { createHttpApp } from './http.js';
+export { createProviderApp } from './providerApi.js';
 export * from './origin.js';
 
 export interface ServerOptions extends RuntimeOptions, HttpOptions {
@@ -44,11 +46,13 @@ export async function startServer(options: ServerOptions = {}): Promise<ExtendoS
   const plugins = createExtensionApp(runtime.extensions, { origin: policy });
   const source = createSourceApp(runtime, { origin: policy, git: runtime.git });
   const crew = createCrewApp(runtime, { origin: policy });
+  const providers = createProviderApp(runtime, { origin: policy });
   const server = createServer(getRequestListener((request) => {
     const { pathname } = new URL(request.url);
     if (pathname === '/api/extensions' || pathname.startsWith('/api/extensions/')) return plugins.fetch(request);
     if (pathname === '/api/git' || pathname.startsWith('/api/git/')) return source.fetch(request);
     if (pathname === '/api/crew' || pathname.startsWith('/api/crew/')) return crew.fetch(request);
+    if (pathname === '/api/providers' || pathname.startsWith('/api/providers/')) return providers.fetch(request);
     if (request.method === 'DELETE' && /^\/api\/threads\/[^/]+$/.test(pathname)) return source.fetch(request);
     return app.fetch(request);
   }));

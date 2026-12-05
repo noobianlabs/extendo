@@ -153,6 +153,34 @@ land. Three things follow from the identity rather than from a dashboard convent
   yet, so there is nothing to diff and nothing to land" — and a disabled landing control whose title
   explains why. An empty diff that looks like zero work would be a lie about the worker.
 
+## The provider surface (v0.7)
+
+A key is the one thing in Extendo that a person hands over and must never see again. The Providers
+section of Settings is designed around that constraint rather than around a form.
+
+- **State is a mono fact at the end of the row.** Each provider row ends with what is really true of it
+  — `Ending ••••f03d`, `Environment`, `Local, no key`, `Not configured` — and a 6px dot that is the
+  row's only colour: success for a configured provider, muted for one that is not. There is no badge,
+  no pill, no fill. The dot is the same dot the transcript uses for status, because it is the same
+  kind of claim.
+- **The key field is a password field that starts empty and is emptied again.** It is never prefilled
+  with anything, because the client is never given anything to prefill. After a save the panel says
+  where the key went in prose ("Saved on this machine. Extendo never reads the key back to you.") and
+  the field is blank again. Only the tail the server chose to reveal is ever rendered.
+- **The endpoint and the model are mono; the sentence about them is Inter.** `deepseek ·
+  deepseek-chat · https://api.deepseek.com` is a measured fact about where a request goes, so it is set
+  in Geist Mono. What the person needs to understand about it is a sentence.
+- **One accent hairline per row, and it is the proof.** Save and Remove are neutral hairlines; *Test
+  connection* is the accent-coloured hairline, because it is the row's primary action and the only
+  thing that turns a stored string into a claim about a model that answered.
+- **A result is a hairline, a dot, and the provider's own words.** Success is the success dot and
+  `Answered by <model> · 41 ms`. Failure is the destructive hairline and dot, the HTTP status, and
+  whatever the provider said back, with the key redacted out of it. No toast, no green fill, no
+  "connected" that was not a response.
+- **The environment outranks the file, and the surface will not pretend otherwise.** When a key came
+  from the environment the field is replaced by a sentence naming the variable and the tail of its
+  value. An input that silently loses to an export is worse than no input.
+
 ## Components
 
 - **Controls** are hairline-outlined, 28px tall, 6px radius, no shadow. Hover lifts the background one
