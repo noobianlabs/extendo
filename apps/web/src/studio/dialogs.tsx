@@ -5,6 +5,7 @@ import {
   MessageSquare, Moon, Search, Settings2, Sun, X, Zap,
 } from 'lucide-react';
 import type { ProviderInfo, Settings, Thread } from '@extendo/contracts';
+import { ProvidersPanel } from './providers';
 import styles from './dialogs.module.css';
 
 type Command = { id: string; title: string; description?: string; shortcut?: string; run: () => void };
@@ -329,10 +330,11 @@ type SettingsProps = {
   theme: Theme;
   onTheme: (theme: Theme) => void;
   onSave: (settings: Settings) => Promise<void>;
+  onProviders: (providers: ProviderInfo[]) => void;
   onClose: () => void;
 };
 
-function SettingsContent({ settings, providers, theme, onTheme, onSave, onClose }: Omit<SettingsProps, 'open'>) {
+function SettingsContent({ settings, providers, theme, onTheme, onSave, onProviders, onClose }: Omit<SettingsProps, 'open'>) {
   const id = useId();
   const providerRef = useRef<HTMLSelectElement>(null);
   const [providerId, setProviderId] = useState(settings.provider);
@@ -376,11 +378,12 @@ function SettingsContent({ settings, providers, theme, onTheme, onSave, onClose 
           </div>
           <p className={styles.help} id={`${id}-provider-note`}>
             {!provider?.configured ? <>
-              {providerId === 'deepseek' && <>Set <code>DEEPSEEK_API_KEY</code> on the local server and restart it. </>}
-              {providerId !== 'deepseek' && 'Configure the provider key in the server environment. '}
-              {providers.some((item) => item.id === 'demo' && item.configured) && 'Demo works without a key.'}
+              {'Add a key under API keys below'}
+              {provider?.env ? <>{', or set '}<code>{provider.env}</code>{' on the server and restart it.'}</> : '.'}
+              {providers.some((item) => item.id === 'demo' && item.configured) && ' Demo works without a key.'}
             </> : provider.id === 'demo' ? 'Demo runs locally without an API key.'
-              : 'Connected through the key in your server environment.'}
+              : provider.source === 'environment' ? 'Connected through a key in the server environment.'
+                : 'Configured with a key stored on this machine.'}
           </p>
         </div>
         <div className={styles.field}>
@@ -399,6 +402,7 @@ function SettingsContent({ settings, providers, theme, onTheme, onSave, onClose 
             placeholder="Model identifier" required disabled={pending || !provider?.configured}
             onChange={(event) => { setModel(event.target.value); setError(''); }} />}
         </div>
+        <ProvidersPanel providers={providers} selected={providerId} disabled={pending} onProviders={onProviders} />
         <fieldset className={styles.appearance} disabled={pending}>
           <legend>Appearance</legend>
           <div>

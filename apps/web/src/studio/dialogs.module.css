@@ -573,3 +573,234 @@
 .destructive:hover:not(:disabled) {
   background: var(--destructive-soft);
 }
+
+.providers {
+  display: grid;
+  gap: var(--space-3);
+  min-inline-size: 0;
+  padding-block-start: var(--space-5);
+  border-block-start: var(--hairline) solid var(--border-1);
+}
+
+.providerTitle {
+  margin: 0;
+  color: var(--muted-1);
+  font: var(--type-micro);
+  letter-spacing: var(--track-micro);
+  text-transform: uppercase;
+}
+
+/* A group, not a card: rules top and bottom, hairlines between rows, no side borders, no radius. */
+.providerList {
+  display: grid;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border-block: var(--hairline) solid var(--border-2);
+  list-style: none;
+}
+
+.providerRow + .providerRow {
+  border-block-start: var(--hairline) solid var(--border-2);
+}
+
+.providerToggle {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  inline-size: 100%;
+  min-block-size: 36px;
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  font: var(--type-body);
+  letter-spacing: var(--track-body);
+  text-align: start;
+}
+
+/* The ring is drawn inside the row so the list's edges cannot clip it to a single underline. */
+.providerToggle:focus-visible {
+  outline-offset: -2px;
+}
+
+.providerName {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.providerState {
+  display: inline-flex;
+  flex: none;
+  gap: var(--space-1);
+  align-items: center;
+  max-inline-size: 60%;
+  color: var(--muted-2);
+  font: var(--type-mono);
+  letter-spacing: 0;
+}
+
+.providerState[data-tone="stored"],
+.providerState[data-tone="environment"],
+.providerState[data-tone="local"] {
+  color: var(--muted-1);
+}
+
+.stateText {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stateDot {
+  flex: none;
+  inline-size: 6px;
+  block-size: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* Not configured is a ring, so "works" and "nothing yet" differ by shape as well as colour. */
+.providerState[data-tone="none"] .stateDot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--muted-2);
+}
+
+.providerState[data-tone="stored"] .stateDot,
+.providerState[data-tone="environment"] .stateDot,
+.providerState[data-tone="local"] .stateDot {
+  background: var(--success);
+}
+
+.chevron {
+  flex: none;
+  color: var(--muted-2);
+  transition: transform var(--dur-2) var(--ease-out);
+}
+
+.providerToggle[aria-expanded="true"] .chevron {
+  transform: rotate(180deg);
+}
+
+.providerBody {
+  display: grid;
+  gap: var(--space-3);
+  min-inline-size: 0;
+  padding: 0 var(--space-2) var(--space-3);
+}
+
+.providerFacts {
+  margin: 0;
+  color: var(--muted-2);
+  font: var(--type-mono);
+  overflow-wrap: anywhere;
+}
+
+.providerActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  align-items: center;
+}
+
+.providerActions > button {
+  min-block-size: var(--control-height);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius);
+  font: var(--type-caption);
+  font-weight: 560;
+  letter-spacing: var(--track-caption);
+}
+
+.confirmText {
+  color: var(--muted-1);
+  font: var(--type-caption);
+  letter-spacing: var(--track-caption);
+  overflow-wrap: anywhere;
+}
+
+.testButton {
+  border: var(--hairline) solid var(--accent);
+  background: transparent;
+  color: var(--accent);
+}
+
+.testButton:disabled {
+  border-color: var(--border-3);
+  color: var(--muted-2);
+}
+
+.removeKey {
+  border: var(--hairline) solid var(--border-3);
+  background: transparent;
+  color: var(--muted-1);
+}
+
+.providerResult {
+  display: flex;
+  gap: var(--space-2);
+  align-items: baseline;
+  min-inline-size: 0;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: var(--hairline) solid var(--border-2);
+  border-radius: var(--radius-sm);
+  color: var(--muted-1);
+  font: var(--type-caption);
+  letter-spacing: var(--track-caption);
+}
+
+.resultText {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+/* What the server measured — a status, a latency — is mono, like every other measured value. */
+.resultMono {
+  font: var(--type-mono);
+  letter-spacing: 0;
+}
+
+.providerResult > .stateDot {
+  margin-block-start: 5px;
+  align-self: flex-start;
+}
+
+.providerResult[data-tone="fail"] {
+  border-color: var(--destructive);
+}
+
+.providerResult[data-tone="fail"] .stateDot {
+  background: var(--destructive);
+}
+
+.providerResult[data-tone="ok"] .stateDot {
+  background: var(--success);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .providerToggle:enabled:hover {
+    background: var(--secondary);
+  }
+
+  .testButton:enabled:hover {
+    background: var(--accent-soft);
+  }
+
+  .removeKey:enabled:hover {
+    background: var(--secondary);
+    color: var(--destructive);
+  }
+}
+
+@media (pointer: coarse) {
+  .providerToggle,
+  .providerActions > button {
+    min-block-size: 40px;
+  }
+}

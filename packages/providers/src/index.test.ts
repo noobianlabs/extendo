@@ -46,6 +46,27 @@ describe('provider adapters', () => {
     ]);
   });
 
+  it('sends the exact chat-completions envelope for a streamed turn', async () => {
+    const provider = openAIProvider({ apiKey: 'test-fixture', baseUrl: 'https://example.test/v1', fetch: async (url, init) => {
+      expect(String(url)).toBe('https://example.test/v1/chat/completions');
+      expect(init?.method).toBe('POST');
+      expect(init?.redirect).toBe('error');
+      expect(init?.headers).toEqual({ authorization: 'Bearer test-fixture', 'content-type': 'application/json' });
+      expect(JSON.parse(String(init?.body))).toEqual({
+        model: 'model',
+        messages: [
+          { role: 'system', content: 'System notes' },
+          { role: 'user', content: 'Find the README' },
+        ],
+        tools: [{ type: 'function', function: { name: 'read', description: 'Read a file', parameters: { type: 'object' } } }],
+        stream: true,
+        stream_options: { include_usage: true },
+      });
+      return sse({ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] });
+    } });
+    expect(await collect(provider.stream(request))).toContainEqual({ type: 'text-delta', delta: 'ok' });
+  });
+
   it('keeps DeepSeek reasoning inside the active tool turn', async () => {
     const provider = deepSeekProvider({ apiKey: 'test-fixture', fetch: async (_, init) => {
       const sent = JSON.parse(String(init?.body)).messages;

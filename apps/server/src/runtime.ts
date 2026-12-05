@@ -4,7 +4,7 @@ import { agentPlugin, capabilitiesPlugin, type AgentRuntime } from '@extendo/age
 import { GitService } from '@extendo/git';
 import type { Ctx, Logger, Plugin, Provider, ProviderInfo, Registry } from '@extendo/contracts';
 import { Context, PluginLoader, profileEntries, type PluginCatalog, type Profile } from '@extendo/kernel';
-import { demoToolsPlugin, providersPlugin } from '@extendo/providers';
+import { CredentialStore, demoToolsPlugin, providersPlugin, type ProviderConfig } from '@extendo/providers';
 import { gitPullRequestReader, pullRequestPlugin, scriptedPullRequestReader, type PullRequestReader } from '@extendo/pullrequests';
 import { sessionPlugin, type SessionStore } from '@extendo/session';
 import { swarmPlugin, type SwarmRuntime } from '@extendo/swarm';
@@ -30,6 +30,8 @@ export interface RuntimeOptions {
   pullRequests?: PullRequestReader;
   git?: GitService;
   maxCrew?: number;
+  /** A fetch for provider calls; a scripted run points it at a local stub. */
+  fetch?: typeof globalThis.fetch;
 }
 
 export interface Runtime {
@@ -45,6 +47,8 @@ export interface Runtime {
   crew: CrewService;
   extensions: ExtensionWorkshop;
   providers(): ProviderInfo[];
+  /** Provider configuration and credentials: what the Providers panel reads and writes. */
+  providerConfig: ProviderConfig;
   model(provider: string, model?: string): { provider: string; model: string };
   close(): Promise<void>;
 }
@@ -68,12 +72,13 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
   const pullRequests = options.pullRequests
     ?? (mode === 'web' ? scriptedPullRequestReader(demoPullRequests()) : gitPullRequestReader());
 
+  const credentials = new CredentialStore(join(dataDir, 'secrets.json'));
   const loader = new PluginLoader(new Context(options.logger));
   const catalog: PluginCatalog = new Map([
     ['capabilities', capabilitiesPlugin],
     ['sessions', () => sessionPlugin(dataDir)],
     ['workspace', () => statePlugin(dataDir)],
-    ['providers', () => providersPlugin(options.env)],
+    ['providers', () => providersPlugin({ env: options.env, store: credentials, fetch: options.fetch })],
     ['workspace-tools', workspaceToolsPlugin],
     ['demo-tools', demoToolsPlugin],
     ['pull-requests', () => pullRequestPlugin({ reader: pullRequests })],
@@ -105,23 +110,25 @@ export async function createRuntime(options: RuntimeOptions = {}): Promise<Runti
     await crew.whenReady();
     if (options.cwd) workspace.openProject(options.cwd);
 
+    const providerConfig = ctx.get<ProviderConfig>('provider-config');
     const providers = () => {
-      const builtIn = ctx.get<ProviderInfo[]>('provider-info');
+      const known = providerConfig.list();
       const adapters = ctx.get<Registry<Provider>>('providers').list();
       return [
-        ...builtIn.map((info) => ({ ...info, configured: adapters.some(({ id }) => id === info.id) })),
-        ...adapters.filter(({ id }) => !builtIn.some((info) => info.id === id)).map(({ id }) => ({ id, name: id, model: id, configured: true })),
+        ...known,
+        ...adapters.filter(({ id }) => !known.some((info) => info.id === id)).map(({ id }) => ({ id, name: id, model: id, configured: true })),
       ];
     };
 
     const git = options.git ?? new GitService();
     const viewer = new ThreadViewer({ workspace, sessions, agent, pullRequests, preview: previewFor });
     return {
-      mode, ctx, sessions, workspace, agent, swarm, pullRequests, git, viewer, crew, extensions, providers,
+      mode, ctx, sessions, workspace, agent, swarm, pullRequests, git, viewer, crew, extensions, providers, providerConfig,
       model(provider, model) {
         const info = providers().find(({ id }) => id === provider);
         if (!info) throw new Error('Unknown provider');
-        if (!info.configured) throw new Error(`${info.name} is not configured`);
+        const mounted = ctx.get<Registry<Provider>>('providers').list().some(({ id }) => id === provider);
+        if (!info.configured || !mounted) throw new Error(`${info.name} is not configured`);
         return { provider, model: model ?? info.model };
       },
       async close() {

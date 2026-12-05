@@ -405,6 +405,30 @@ export interface ProviderInfo {
   name: string;
   model: string;
   configured: boolean;
+  /** Where the key came from, when this provider is configured. */
+  source?: 'environment' | 'stored';
+  /** The key's last characters, when the server chose to reveal them. Never the whole key. */
+  hint?: string;
+  /** The endpoint an OpenAI-compatible provider posts to. */
+  baseUrl?: string;
+  /** Which fields the Providers panel accepts for this provider. */
+  fields?: { apiKey: boolean; baseUrl: boolean; model: boolean };
+  /** The environment variable that wins over a stored key, when this provider reads one. */
+  env?: string;
+  /** Why something configured is not usable, in the provider's own terms. Never carries the key. */
+  problem?: string;
+}
+
+/** What one live request to a provider's API actually returned. */
+export interface ProviderTest {
+  ok: boolean;
+  /** The model that answered, read from the response rather than assumed. */
+  model?: string;
+  latencyMs: number;
+  /** The HTTP status, when a response came back at all. */
+  status?: number;
+  /** The provider's own words, or the network's. */
+  error?: string;
 }
 
 export interface Settings {

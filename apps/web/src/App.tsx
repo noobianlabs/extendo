@@ -312,7 +312,9 @@ export function App() {
       { id: 'settings', title: 'Settings', description: 'Model and appearance', run: () => setPreferences(true) },
       { id: 'workshop', title: 'Open the workshop', description: 'Write a plugin and hot-load it into this session', run: () => openWorkshop() },
     ]} />
-    <SettingsDialog open={preferences} settings={data.settings} providers={data.providers} theme={theme} onTheme={setTheme} onSave={saveSettings} onClose={() => setPreferences(false)} />
+    <SettingsDialog open={preferences} settings={data.settings} providers={data.providers} theme={theme} onTheme={setTheme}
+      onSave={saveSettings} onProviders={(providers) => setData((current) => ({ ...current, providers }))}
+      onClose={() => setPreferences(false)} />
     <OpenProjectDialog open={openProject} onSave={saveProject} onClose={() => setOpenProject(false)} />
     <Workshop open={workshop.open} state={extensions} tools={liveTools} selected={workshop.selected}
       onSelect={(id) => setWorkshop((current) => ({ ...current, selected: id }))}
