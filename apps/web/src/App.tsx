@@ -1,14 +1,16 @@
 import { CircleAlert, FolderOpen, Terminal } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { AgentStatus, ApprovalDecision, ExtensionState, LiveTool, Project, ProviderInfo, Settings, Thread } from '@extendo/contracts';
-import { api, json } from './api';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { AgentStatus, ApprovalDecision, CreateThreadRequest, ExtensionState, LiveTool, Project, ProviderInfo, Settings, Thread } from '@extendo/contracts';
+import { api, ApiError, json } from './api';
 import { createExtension, loadExtensions, pluginToolOwners, removeExtension, saveExtension } from './extensions';
 import { ChatSurface } from './chat';
 import { createWorktree } from './git/client';
 import { Shell } from './chrome';
+import { putThread, syncProject } from './console/board';
 import { RunBar } from './console/threadHeader';
 import { useNow } from './console/useNow';
 import { CommandPalette, Inspector, OpenProjectDialog, SettingsDialog, type InspectorTab } from './studio';
+import { CaptainDialog } from './studio/dialogs';
 import { stressData, stressMode } from './stress';
 import { useSession } from './useSession';
 import { Workshop } from './workshop';
@@ -33,6 +35,11 @@ function initialTheme(): 'dark' | 'light' {
   return 'dark';
 }
 
+function lastSelection(key: string) {
+  try { return localStorage.getItem(`extendo-${key}`) ?? undefined; }
+  catch { return undefined; }
+}
+
 export function App() {
   const [data, setData] = useState<{ projects: Project[]; threads: Thread[]; providers: ProviderInfo[]; settings: Settings }>({
     projects: [], threads: [], providers: [sampleProvider], settings: emptySettings,
@@ -41,8 +48,10 @@ export function App() {
   const [reload, setReload] = useState(0);
   const [failure, setFailure] = useState<string>();
   const [notice, setNotice] = useState<string>();
-  const [activeProject, setActiveProject] = useState<string>();
-  const [activeThread, setActiveThread] = useState<string>();
+  const [activeProject, setActiveProject] = useState(() => lastSelection('project'));
+  const [activeThread, setActiveThread] = useState(() => lastSelection(`thread-${activeProject}`));
+  const [captain, setCaptain] = useState<{ title: string; requestId: string }>();
+  const focusBrief = useRef<string | undefined>(undefined);
   const [forcedProvider, setForcedProvider] = useState<Settings>();
   const [palette, setPalette] = useState(false);
   const [preferences, setPreferences] = useState(false);
@@ -62,9 +71,10 @@ export function App() {
   const project = projects.find(({ id }) => id === activeProject) ?? projects[0];
   const projectThreads = threads.filter(({ projectId }) => projectId === project?.id);
   const thread = projectThreads.find(({ id }) => id === activeThread) ?? projectThreads[0];
-  const selection = forcedProvider ?? (thread ? { provider: thread.provider, model: thread.model } : data.settings);
+  const selection = (thread?.role !== 'worker' || captain ? forcedProvider : undefined)
+    ?? (thread ? { provider: thread.provider, model: thread.model } : data.settings);
   const provider = data.providers.find(({ id }) => id === selection.provider);
-  const providerLabel = provider?.name ?? selection.provider;
+  const providerLabel = selection.provider === 'demo' ? 'Demo (simulated)' : provider?.name ?? selection.provider;
   const setThreadStatus = useCallback((sessionId: string, status: AgentStatus) => {
     setData((current) => ({
       ...current,
@@ -72,12 +82,12 @@ export function App() {
     }));
   }, []);
   const onThread = useCallback((snapshot: Thread) => {
-    setData((current) => ({
-      ...current,
-      threads: current.threads.map((item) => item.id === snapshot.id ? { ...item, ...snapshot } : item),
-    }));
+    setData((current) => ({ ...current, threads: putThread(current.threads, snapshot) }));
   }, []);
-  const { view, socket } = useSession(thread?.sessionId, setThreadStatus, onThread, Boolean(fixture));
+  const onThreads = useCallback((projectId: string, snapshots: Thread[]) => {
+    setData((current) => ({ ...current, threads: syncProject(current.threads, projectId, snapshots) }));
+  }, []);
+  const { view, socket } = useSession(thread?.sessionId, setThreadStatus, onThread, Boolean(fixture), onThreads);
   const status = view.status ?? thread?.status ?? 'idle';
   const waitingSubagents = thread?.subagents?.filter(({ state }) => state === 'waiting-approval').length ?? 0;
   const messages = fixture?.messages ?? view.messages;
@@ -85,6 +95,22 @@ export function App() {
   const usageLabel = selection.provider === 'demo' ? [tokenLabel, '$0.00'].filter(Boolean).join(' · ') : tokenLabel;
   const isLoading = !fixture && loading;
   const connected = Boolean(fixture) || (view.connected && !view.loading);
+  const landingRequest = view.approvals.find((request) => request.call.name === 'crew.land');
+  const reviewProps = { connected, landingRequest };
+  useEffect(() => {
+    if (!project || fixture || loading) return;
+    setActiveProject(project.id);
+    setActiveThread(thread?.id);
+    try {
+      localStorage.setItem('extendo-project', project.id);
+      if (thread) localStorage.setItem(`extendo-thread-${project.id}`, thread.id);
+    } catch {}
+  }, [project?.id, thread?.id, fixture, loading]);
+  useEffect(() => {
+    if (!thread || focusBrief.current !== thread.id || view.loading || captain) return;
+    focusBrief.current = undefined;
+    document.querySelector<HTMLTextAreaElement>('main textarea[aria-label="Message"]')?.focus();
+  }, [thread?.id, view.loading, captain]);
   const toggleInspector = useCallback(() => setInspector((open) => {
     setWorkshop((current) => ({ ...current, open: false }));
     return !open;
@@ -142,11 +168,13 @@ export function App() {
 
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
+      if (document.querySelector('dialog[open]')) return;
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         setPalette((open) => !open);
       }
-      if (event.key === 'Escape' && !event.defaultPrevented && !palette && !preferences && !openProject && (status === 'working' || status === 'waiting')) {
+      if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('[aria-modal="true"]') &&
+        !palette && !preferences && !openProject && (status === 'working' || status === 'waiting')) {
         event.preventDefault();
         cancelTurn();
       }
@@ -155,12 +183,47 @@ export function App() {
     return () => window.removeEventListener('keydown', handle);
   }, [cancelTurn, palette, preferences, openProject, status]);
 
+  const newCaptain = () => {
+    if (fixture) return;
+    if (!project) { setOpenProject(true); return; }
+    let title = '';
+    try { title = sessionStorage.getItem(`captain-title-${project.id}`) ?? ''; } catch {}
+    setCaptain({ title, requestId: crypto.randomUUID() });
+  };
+  const createCaptain = async (expectedBranch: string) => {
+    if (!project || !captain) throw new Error('Open the project again before creating a captain.');
+    const input: CreateThreadRequest & { expectedBranch: string; requestId: string } = {
+      projectId: project.id, ...captain, ...selection, model: selection.model ?? provider?.model, expectedBranch, role: 'captain',
+    };
+    let created: Thread | undefined;
+    try {
+      created = await api<Thread>('/threads', json('POST', input));
+    } catch (error) {
+      if (error instanceof ApiError && error.status < 500 && error.status !== 409) throw error;
+      const rows = await api<Thread[]>(`/threads?projectId=${encodeURIComponent(project.id)}`).catch(() => undefined);
+      if (!rows) throw new Error('Could not confirm creation. Reconnect and check the board before trying again.');
+      created = rows.find(({ id, role }) => id === captain.requestId && role === 'captain');
+      if (!created) {
+        if (error instanceof ApiError && error.status === 409) throw error;
+        throw new Error('The server did not confirm creation. This captain is not on the board. Check the connection and retry.');
+      }
+    }
+    if (!created || created.role !== 'captain' || created.projectId !== project.id) throw new Error('Could not confirm this captain. Check the project board.');
+    onThread(created);
+    focusBrief.current = created.id;
+    setActiveThread(created.id);
+    setForcedProvider(undefined);
+    setNotice(undefined);
+    setPanelTab('Crew');
+    setInspector(window.matchMedia('(min-width: 1101px)').matches);
+    try { sessionStorage.removeItem(`captain-title-${project.id}`); } catch {}
+  };
   const createThread = async (worktree = false) => {
     if (fixture) return;
     if (!project) { setOpenProject(true); return; }
     try {
       const created = await api<Thread>('/threads', json('POST', { projectId: project.id }));
-      setData((current) => ({ ...current, threads: [created, ...current.threads] }));
+      onThread(created);
       setActiveThread(created.id);
       setForcedProvider(undefined);
       setNotice(undefined);
@@ -189,7 +252,9 @@ export function App() {
       projects: current.projects.some(({ id }) => id === created.id) ? current.projects : [...current.projects, created],
     }));
     setActiveProject(created.id);
-    setActiveThread(undefined);
+    setActiveThread(lastSelection(`thread-${created.id}`));
+    setForcedProvider(undefined);
+    setNotice(undefined);
   };
   const saveSettings = async (settings: Settings) => {
     const saved = await api<Settings>('/settings', json('PUT', settings));
@@ -198,8 +263,9 @@ export function App() {
   };
   const send = async (content: string) => {
     if (fixture) throw new Error('Switch to Demo data to send messages.');
-    if (!thread || !socket.current) throw new Error('Open a connected conversation first.');
+    if (!thread || !connected || !socket.current) throw new Error('Reconnect before sending this message.');
     await socket.current.call('send-message', { sessionId: thread.sessionId, content, ...selection });
+    if (thread.role === 'worker') return;
     setData((current) => ({ ...current, threads: current.threads.map((item) => item.id === thread.id
       ? { ...item, provider: selection.provider, model: selection.model ?? provider?.model ?? selection.provider } : item) }));
   };
@@ -218,7 +284,8 @@ export function App() {
     setNotice(undefined);
     try {
       const result = await socket.current.call('pull-request-merge', { sessionId: thread.sessionId });
-      if (result.pullRequest) onThread({ ...thread, pullRequest: result.pullRequest });
+      if (result.pullRequest) setData((current) => ({ ...current, threads: current.threads.map((item) =>
+        item.id === thread.id ? { ...item, pullRequest: result.pullRequest } : item) }));
     } catch (error) {
       setNotice(message(error));
     } finally {
@@ -256,14 +323,30 @@ export function App() {
     setPanelTab('Overview');
   };
   const answerFor = async (sessionId: string, requestId: string, decision: ApprovalDecision) => {
-    if (!socket.current) throw new Error('Reconnect before answering.');
+    if (!connected || !socket.current) throw new Error('Reconnect before answering.');
     const result = await socket.current.call('answer-approval', { sessionId, requestId, decision });
     if (!result.accepted) throw new Error('That approval request is no longer pending.');
   };
   const answer = async (requestId: string, decision: ApprovalDecision) => {
-    if (!thread || !socket.current) throw new Error('Reconnect before answering.');
-    const result = await socket.current.call('answer-approval', { sessionId: thread.sessionId, requestId, decision });
-    if (!result.accepted) throw new Error('That approval request is no longer pending.');
+    if (!thread) throw new Error('Reconnect before answering.');
+    await answerFor(thread.sessionId, requestId, decision);
+  };
+  const showPanel = (tab: InspectorTab) => {
+    setWorkshop((current) => ({ ...current, open: false }));
+    setPanelTab(tab);
+    setInspector(true);
+  };
+  const showReason = () => {
+    if (landingRequest) return showPanel('Crew');
+    if (view.approvals.length) {
+      const card = document.querySelector<HTMLElement>('main [data-approval="true"]');
+      card?.scrollIntoView({ block: 'center' });
+      card?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
+      return;
+    }
+    if (waitingSubagents) return showPanel('Subagents');
+    if (thread?.role === 'captain') return showPanel('Crew');
+    showPanel(thread?.subagents?.length ? 'Subagents' : 'Changes');
   };
 
   return <>
@@ -272,16 +355,18 @@ export function App() {
       projectId={project?.id} thread={thread} providerLabel={providerLabel}
       loading={isLoading} now={now} rightOpen={inspector} onToggleRight={toggleInspector} usageLabel={thread ? usageLabel : undefined}
       onOpenWorkshop={() => openWorkshop()} workshopOpen={workshop.open}
-      onSelectProject={(id) => { setActiveProject(id); setActiveThread(undefined); setForcedProvider(undefined); setNotice(undefined); }}
+      onSelectProject={(id) => { setActiveProject(id); setActiveThread(lastSelection(`thread-${id}`)); setForcedProvider(undefined); setNotice(undefined); }}
+      onNewCaptain={newCaptain} onShowReason={showReason}
       onSelectThread={selectThread} onNewThread={() => { void createThread(); }} onOpenProject={() => setOpenProject(true)}
       onOpenPalette={() => setPalette(true)} onOpenSettings={() => setPreferences(true)} labels={fixture?.labels}
       rail={<Inspector key={thread?.id} thread={thread} project={project} status={status} messages={messages} now={now}
-        tab={panelTab} onTabChange={setPanelTab} onClose={toggleInspector}
+        tab={panelTab} onTabChange={setPanelTab} onClose={toggleInspector} {...reviewProps}
         onSteer={steerSubagent} onStop={stopSubagent} onApproval={answerFor}
         revision={view.revision} onThread={onThread} onDeleted={forgetThread} onOpenThread={selectThread} />}>
       <div className="extendo-main" data-workshop={workshop.open ? 'open' : undefined}
         style={workshop.open ? { paddingInlineEnd: 'var(--workshop-inset)' } : undefined}>
         {notice && <div className="extendo-notice" role="alert"><CircleAlert size={14} aria-hidden="true" />{notice}<button type="button" onClick={() => setNotice(undefined)}>Dismiss</button></div>}
+        {thread && !connected && !view.loading && <div className="extendo-notice" role="status">Reconnecting… Showing the last known state.</div>}
         {thread && <RunBar thread={thread} previewOpen={inspector && panelTab === 'Preview'}
           merging={merging} onMerge={() => { void mergePullRequest(); }} onTogglePreview={togglePreview} />}
         {thread || isLoading ? (
@@ -289,7 +374,8 @@ export function App() {
             loading={isLoading || (!fixture && view.loading)} error={view.error} providerLabel={providerLabel} connected={connected}
             needsProvider={Boolean(thread && !provider?.configured)} onSend={send} onCancel={cancelTurn} onApproval={answer}
             subagents={thread?.subagents ?? []} waitingSubagents={waitingSubagents}
-            onOpenSubagents={() => { setPanelTab('Subagents'); setInspector(true); }}
+            onOpenReview={() => showPanel('Crew')} sessionId={thread?.sessionId}
+            onOpenSubagents={() => showPanel('Subagents')}
             onSubagentApproval={answerFor}
             onOpenSettings={() => setPreferences(true)} onOpenPalette={() => setPalette(true)}
             onSelectDemo={() => setForcedProvider({ provider: 'demo', model: sampleProvider.model })} suggestions={suggestions}
@@ -298,13 +384,17 @@ export function App() {
         ) : (
           <section className="extendo-home" aria-label="Workspace">
             {failure ? <><CircleAlert size={25} /><h1>Can’t reach Extendo</h1><p>{failure}</p><button onClick={() => setReload((value) => value + 1)}>Try again</button></>
-              : project ? <><Terminal size={25} /><h1>Start a new thread</h1><p>Pick a task to work on in {project.name}.</p><button onClick={() => { void createThread(); }}>New thread</button></>
+              : project ? <><Terminal size={25} /><h1>Start work in <bdi>{project.name}</bdi></h1>
+                <p><bdi dir="ltr">{project.path}</bdi></p>
+                <button onClick={newCaptain}>New captain</button>
+                <button onClick={() => { void createThread(); }}>New thread</button></>
                 : <><FolderOpen size={25} /><h1>Open a project</h1><p>Choose a local folder. Your threads and changes stay on this machine.</p><button onClick={() => setOpenProject(true)}>Open folder</button></>}
           </section>
         )}
       </div>
     </Shell>
-    <CommandPalette open={palette} threads={threads} onSelectThread={selectThread} onClose={() => setPalette(false)} commands={[
+    <CommandPalette open={palette} threads={projectThreads} onSelectThread={selectThread} onClose={() => setPalette(false)} commands={[
+      { id: 'captain', title: 'New captain', description: 'Direct workers on their own branches', run: newCaptain },
       { id: 'new', title: 'New thread', description: 'Start a conversation in this project', run: () => { void createThread(); } },
       { id: 'worktree', title: 'New thread in its own worktree', description: 'Give the thread its own branch and checkout', run: () => { void createThread(true); } },
       { id: 'project', title: 'Open project folder', run: () => setOpenProject(true) },
@@ -312,7 +402,14 @@ export function App() {
       { id: 'settings', title: 'Settings', description: 'Model and appearance', run: () => setPreferences(true) },
       { id: 'workshop', title: 'Open the workshop', description: 'Write a plugin and hot-load it into this session', run: () => openWorkshop() },
     ]} />
-    <SettingsDialog open={preferences} settings={data.settings} providers={data.providers} theme={theme} onTheme={setTheme}
+    {captain && project && !preferences && <CaptainDialog project={project} title={captain.title}
+      onTitle={(title) => {
+        setCaptain({ ...captain, title });
+        try { sessionStorage.setItem(`captain-title-${project.id}`, title); } catch {}
+      }}
+      provider={provider} model={selection.model ?? provider?.model}
+      onSettings={() => setPreferences(true)} onCreate={createCaptain} onClose={() => setCaptain(undefined)} />}
+    <SettingsDialog open={preferences} settings={captain ? selection : data.settings} providers={data.providers} theme={theme} onTheme={setTheme}
       onSave={saveSettings} onProviders={(providers) => setData((current) => ({ ...current, providers }))}
       onClose={() => setPreferences(false)} />
     <OpenProjectDialog open={openProject} onSave={saveProject} onClose={() => setOpenProject(false)} />

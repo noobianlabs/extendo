@@ -2,14 +2,14 @@ import type { ProviderInfo } from '@extendo/contracts';
 import {
   ChevronLeft, ChevronRight, ChevronsUpDown, CircleCheck, CircleX, Clock3, Command, Cpu, Folder,
   FolderOpen, GitBranch, Merge, MessagesSquare, PanelLeft, PanelLeftClose, PanelRight, Plus, Puzzle,
-  Search, Settings, X, type LucideIcon,
+  Search, Settings, Users, X, type LucideIcon,
 } from 'lucide-react';
 import {
   useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
   type KeyboardEvent, type ReactNode, type RefObject,
 } from 'react';
 import type { Project, Thread } from '@extendo/contracts';
-import { boardLabels, elapsed, groupBoard, threadState, threadSummary } from '../console/board';
+import { boardLabels, boardSignals, elapsed, groupBoard, threadState, threadSummary } from '../console/board';
 import { ModelPicker } from '../console/modelPicker';
 import board from '../console/console.module.css';
 import './shell.css';
@@ -41,6 +41,8 @@ export interface ShellProps {
   onSelectProject: (id: string) => void;
   onSelectThread: (id: string) => void;
   onNewThread: () => void;
+  onNewCaptain: () => void;
+  onShowReason: () => void;
   onOpenProject: () => void;
   onOpenPalette: () => void;
   onOpenSettings: () => void;
@@ -61,6 +63,7 @@ const relativeDateFormat = new Intl.RelativeTimeFormat(undefined, { numeric: 'au
 
 const projectName = (project: Project) => project.name?.trim() || 'Untitled project';
 const threadName = (thread: Thread) => thread.title?.trim() || 'Untitled thread';
+const roleName = (thread?: Thread) => thread?.role === 'captain' ? 'Captain' : thread?.role === 'worker' ? 'Worker' : undefined;
 const normalizeSearch = (value: string) => value.normalize('NFKD').replace(/\p{Mark}/gu, '').toLocaleLowerCase();
 
 function formatThreadDate(value: string, now: number) {
@@ -315,9 +318,32 @@ function ThreadList({
   const [focusedId, setFocusedId] = useState<string>();
   const headingId = useId();
   const listRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!project || !list || loading) return;
+    const key = `extendo-board-${project.id}`;
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(key) ?? 'null');
+      if (saved) {
+        list.scrollTop = saved.top;
+        if (saved.focus && document.activeElement === document.body) {
+          getRows().find((row) => row.dataset.threadRow === saved.focus)?.focus({ preventScroll: true });
+        }
+      }
+    } catch {}
+    const remember = () => {
+      const focus = getRows().find((row) => row === document.activeElement)?.dataset.threadRow;
+      try { sessionStorage.setItem(key, JSON.stringify({ top: list.scrollTop, focus })); } catch {}
+    };
+    window.addEventListener('pagehide', remember);
+    return () => {
+      window.removeEventListener('pagehide', remember);
+      remember();
+    };
+  }, [project?.id, loading]);
   const indexed = useMemo(() => threads
     .filter(item => item.projectId === project?.id)
-    .map(item => ({ item, search: normalizeSearch(`${threadName(item)} ${item.branch ?? ''}`) })),
+    .map(item => ({ item, search: normalizeSearch(`${threadName(item)} ${item.branch ?? ''} ${roleName(item) ?? ''}`) })),
   [threads, project?.id]);
   const words = useMemo(() => normalizeSearch(query).trim().split(/\s+/u).filter(Boolean), [query]);
   const filtered = useMemo(() => words.length
@@ -407,27 +433,29 @@ function ThreadList({
       <div className="extendo-chrome-thread-scroll" ref={listRef} aria-busy={loading}>
         {visible.length > 0 ? (
           <ul className="extendo-chrome-thread-list" onKeyDown={moveRowFocus}>
-            {groupBoard(visible.map(({ item }) => item)).map(({ state, threads: rows }) => {
+            {groupBoard(visible.map(({ item }) => item)).flatMap(({ state, threads: rows }) => {
               const total = filtered.filter(({ item }) => threadState(item) === state).length;
-              return (
-                <li key={state} className={board.boardGroup}>
+              return [
+                <li key={`heading-${state}`} className={board.boardGroup}>
                   <h3 className={board.boardHeading} id={`${headingId}-${state}`}>
                     {boardLabels[state]}<span>{countFormat.format(total)}</span>
                   </h3>
-                  <ul className={board.nestedList} aria-labelledby={`${headingId}-${state}`}>
-                    {rows.map((item) => {
+                </li>,
+                ...rows.map((item) => {
                       const title = threadName(item);
                       const state = threadState(item);
                       const date = formatThreadDate(item.createdAt, now);
                       const summary = threadSummary(item);
                       const since = elapsed(item.stateSince ?? item.updatedAt, now);
                       const pr = item.pullRequest;
-                      const details = [title, boardLabels[state], summary, item.branch, date?.full].filter(Boolean).join(' · ');
+                      const role = roleName(item);
+                      const details = [title, role, boardLabels[state], summary, since, item.branch, date?.full].filter(Boolean).join(' · ');
                       return (
                         <li key={item.id}>
                           <button
                             type="button"
-                            data-thread-row=""
+                            data-thread-row={item.id}
+                            data-state={state}
                             aria-current={item.id === activeId ? 'page' : undefined}
                             tabIndex={item.id === tabId ? 0 : -1}
                             className="extendo-chrome-thread-row"
@@ -438,10 +466,12 @@ function ThreadList({
                           >
                             <span className={board.boardDot} data-state={state} aria-hidden="true" />
                             <span className="extendo-chrome-thread-label">
-                              <bdi className="extendo-chrome-ellipsis extendo-chrome-thread-title">{title}</bdi>
+                              <span className="extendo-chrome-ellipsis extendo-chrome-thread-title">
+                                {role && <span className="extendo-chrome-role">{role} · </span>}<bdi>{title}</bdi>
+                              </span>
                               <span className="extendo-chrome-thread-meta">
                                 <span>{summary ?? boardLabels[state]}</span>
-                                {since && state !== 'idle' && <><span className="extendo-chrome-meta-dot">·</span><span>{since}</span></>}
+                                {since && <><span className="extendo-chrome-meta-dot">·</span><span>{since}</span></>}
                                 {!since && date && <><span className="extendo-chrome-meta-dot">·</span>
                                   <time dateTime={item.createdAt} title={date.full}>{date.short}</time></>}
                               </span>
@@ -456,10 +486,8 @@ function ThreadList({
                           </button>
                         </li>
                       );
-                    })}
-                  </ul>
-                </li>
-              );
+                }),
+              ];
             })}
           </ul>
         ) : (
@@ -491,7 +519,7 @@ function ThreadList({
 export function Shell({
   projects, threads, providers, selection, onSelectModel,
   projectId, thread, providerLabel, loading, now, rightOpen, onToggleRight,
-  onSelectProject, onSelectThread, onNewThread, onOpenProject, onOpenPalette, onOpenSettings,
+  onSelectProject, onSelectThread, onNewThread, onNewCaptain, onShowReason, onOpenProject, onOpenPalette, onOpenSettings,
   onOpenWorkshop, workshopOpen,
   children, rail, labels: overrides, usageLabel,
 }: ShellProps) {
@@ -503,6 +531,22 @@ export function Shell({
   const navModal = mobile && mobileNavOpen;
   const railModal = rightOpen && railOverlay && !navModal;
   const project = projects.find(item => item.id === (projectId ?? thread?.projectId));
+  const signals = useMemo(() => boardSignals(threads.filter((row) => row.projectId === project?.id)), [threads, project?.id]);
+  const previous = useRef<{ projectId?: string; signals: typeof signals } | undefined>(undefined);
+  const [announcement, setAnnouncement] = useState('');
+  useEffect(() => {
+    const before = previous.current?.projectId === project?.id ? previous.current?.signals : undefined;
+    previous.current = loading ? undefined : { projectId: project?.id, signals };
+    if (!before || loading) return;
+    const additions = [
+      ...Array.from(signals.decisions, ([id, text]) => !before.decisions.has(id) && `Waiting on you: ${text}`),
+      ...Array.from(signals.settled, ([id, text]) => !before.settled.has(id) && text),
+    ].filter(Boolean);
+    if (additions.length) setAnnouncement(additions.join('. '));
+  }, [signals, loading, project?.id]);
+  const waiting = signals.decisions.size;
+  const count = waiting ? <span className="extendo-chrome-wait-count" aria-hidden="true">{waiting}</span> : null;
+  const countLabel = waiting ? `, ${waiting} waiting on you` : '';
   const sidebarId = useId();
   const railId = useId();
   const navOpener = useRef<HTMLButtonElement>(null);
@@ -530,6 +574,8 @@ export function Shell({
   }
 
   const title = thread ? threadName(thread) : project ? projectName(project) : 'Extendo';
+  const role = roleName(thread);
+  const reason = thread && threadSummary(thread);
   const path = thread?.cwd?.trim() || project?.path?.trim();
   const branch = thread?.branch?.trim();
   const model = thread?.model?.trim();
@@ -544,6 +590,7 @@ export function Shell({
       data-nav-open={navModal}
       data-right-open={rightOpen}
     >
+      <div role="status" className="extendo-chrome-sr-only">{announcement}</div>
       {(navModal || railModal) && (
         <div className="extendo-chrome-scrim" aria-hidden="true"
           onClick={() => navModal ? closeNav() : onToggleRight()} />
@@ -585,6 +632,11 @@ export function Shell({
             <Icon icon={Plus} size={16} />
             <span className="extendo-chrome-action-label extendo-chrome-ellipsis" dir="auto">{labels.newThread}</span>
           </button>
+          <button className="extendo-chrome-command" type="button" disabled={!project || loading}
+            title="New captain" aria-label="New captain" onClick={() => { closeNav(); onNewCaptain(); }}>
+            <Icon icon={Users} size={15} />
+            <span className="extendo-chrome-action-label extendo-chrome-ellipsis">New captain</span>
+          </button>
           <button
             className="extendo-chrome-command"
             type="button"
@@ -601,10 +653,10 @@ export function Shell({
             className="extendo-chrome-icon-button extendo-chrome-expand-threads"
             type="button"
             title={labels.threads}
-            aria-label={labels.threads}
+            aria-label={labels.threads + countLabel}
             onClick={() => { focusSearch.current = true; setCollapsed(false); }}
           >
-            <Icon icon={MessagesSquare} size={17} />
+            <Icon icon={MessagesSquare} size={17} />{count}
           </button>
         </div>
         <ThreadList
@@ -643,15 +695,17 @@ export function Shell({
             type="button"
             ref={navOpener}
             title="Open navigation"
-            aria-label="Open navigation"
+            aria-label={'Open navigation' + countLabel}
             aria-expanded={navModal}
             aria-controls={sidebarId}
             onClick={() => setMobileNavOpen(true)}
           >
-            <Icon icon={PanelLeft} size={17} />
+            <Icon icon={PanelLeft} size={17} />{count}
           </button>
           <div className="extendo-chrome-context">
-            <h1 className="extendo-chrome-ellipsis" title={title} dir="auto">{title}</h1>
+            <h1 className="extendo-chrome-ellipsis" title={title}>
+              {role && <span className="extendo-chrome-role">{role} · </span>}<bdi>{title}</bdi>
+            </h1>
             {thread && (() => {
               const state = threadState(thread);
               const since = elapsed(thread.stateSince ?? thread.updatedAt, now);
@@ -661,6 +715,8 @@ export function Shell({
                 {since && <span className="extendo-chrome-elapsed">{since}</span>}
               </span>;
             })()}
+            {reason && <button type="button" className="extendo-chrome-reason extendo-chrome-ellipsis"
+              title={reason} onClick={onShowReason}><bdi>{reason}</bdi></button>}
             {branch && <span className="extendo-chrome-branch extendo-chrome-head-item" title={branch}>
               <Icon icon={GitBranch} size={13} />
               <bdi className="extendo-chrome-ellipsis extendo-chrome-mono">{branch}</bdi>

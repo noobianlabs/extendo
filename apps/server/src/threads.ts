@@ -1,16 +1,17 @@
 import type { AgentRuntime } from '@extendo/agent';
 import {
-  deriveThreadState, projectSubagents, steerInOpenTurn,
-  type CrewMember, type Landed, type PullRequest, type Subagent, type Thread,
+  deriveThreadState, openTurn, projectSubagents, steerInOpenTurn,
+  type CrewMember, type CrewTurnSettlement, type Landed, type PullRequest, type SessionEvent, type Subagent, type Thread,
 } from '@extendo/contracts';
 import type { PullRequestReader } from '@extendo/pullrequests';
 import type { SessionStore } from '@extendo/session';
 import type { ThreadRow, WorkspaceState } from './state.js';
+import { verificationForTurn } from './workerVerification.js';
 
 export interface ThreadViewerOptions {
   workspace: WorkspaceState;
   sessions: SessionStore;
-  agent: AgentRuntime;
+  agent: Pick<AgentRuntime, 'status' | 'approvals'>;
   pullRequests?: PullRequestReader;
   preview?: (thread: ThreadRow) => Thread['preview'];
   pullRequestTtlMs?: number;
@@ -18,23 +19,35 @@ export interface ThreadViewerOptions {
 
 interface CachedPullRequest {
   at: number;
-  value: PullRequest | undefined;
+  branch: string;
+  value: Promise<PullRequest | undefined>;
 }
 
-interface Derived {
+interface Log {
   seq: number;
-  state: Thread['state'];
-  since: string | undefined;
+  events: SessionEvent[];
   subagents: Subagent[];
 }
 
-/**
- * Turns stored thread rows into what the console renders: the state a person needs to act on, the
- * swarm behind it, and the pull request attached to its branch. Derived state is cached by the
- * session's last event sequence, so a status board refresh costs one replay per changed thread.
- */
+function workerHistory(events: SessionEvent[], worker: ThreadRow) {
+  const wake = events.findLast((event) => event.type === 'crew/wake' && event.data.workerId === worker.id);
+  const landing = events.findLast((event) => event.type === 'crew/land' && event.data.workerId === worker.id);
+  let settled: CrewTurnSettlement | undefined;
+  let landed: Landed | undefined;
+  if (wake?.type === 'crew/wake') {
+    const { turnId, outcome, head, commitResult, commitError, verification } = wake.data;
+    settled = { turnId, outcome, head, commitResult, commitError, verification };
+  }
+  if (landing?.type === 'crew/land') {
+    const { target, head, commit, shortCommit, mode } = landing.data;
+    landed = { target, head, commit, shortCommit, mode, at: landing.ts };
+  }
+  return { settled, settledAt: wake?.ts, landed, baseCommit: worker.baseCommit };
+}
+
 export class ThreadViewer {
-  private readonly derived = new Map<string, Derived>();
+  private readonly logs = new Map<string, Log>();
+  private readonly transitions = new Map<string, Pick<Thread, 'state' | 'stateSince'>>();
   private readonly pullRequests = new Map<string, CachedPullRequest>();
   private readonly ttl: number;
 
@@ -55,29 +68,48 @@ export class ThreadViewer {
   /** Drops cached reads for one thread, or every thread when no session is named. */
   invalidate(sessionId?: string): void {
     if (sessionId) {
-      this.derived.delete(sessionId);
+      this.logs.delete(sessionId);
       this.pullRequests.delete(sessionId);
       return;
     }
-    this.derived.clear();
+    this.logs.clear();
     this.pullRequests.clear();
   }
 
   private async view(row: ThreadRow): Promise<Thread> {
-    const [pullRequest, derived] = await Promise.all([this.pullRequest(row), this.derive(row)]);
-    const captain = row.role === 'captain';
-    const [crew, issues] = captain
-      ? await Promise.all([
-        this.crew(row, this.options.sessions.replay(row.sessionId)),
-        Promise.resolve(this.options.workspace.issues({ captainId: row.id })),
-      ])
-      : [undefined, undefined];
+    const { workspace } = this.options;
+    const workers = row.role === 'captain' ? workspace.workersOf(row.id).filter((worker) => !worker.archived) : [];
+    const prs = await Promise.all([row, ...workers].map((item) => this.pullRequest(item)));
+    row = workspace.thread(row.id) ?? row;
+    const captain = row.role === 'worker' && row.captainId ? workspace.thread(row.captainId) : undefined;
+    const history = captain ? workerHistory(this.log(captain).events, row) : undefined;
+    const crew = row.role === 'captain' ? this.crew(row, new Map(workers.map((item, i) => [item.id, prs[i + 1]]))) : undefined;
+    return this.project(row, prs[0], history, crew);
+  }
+
+  private project(row: ThreadRow, pullRequest?: PullRequest, history?: ReturnType<typeof workerHistory>, crew?: CrewMember[]): Thread {
+    const { workspace, agent } = this.options;
+    const { events, subagents } = this.log(row);
+    const status = agent.status(row.sessionId);
+    const approvals = agent.approvals(row.sessionId);
+    const issues = crew ? workspace.issues({ captainId: row.id }) : undefined;
+    const end = events.findLast((event) => event.type === 'turn/end');
+    const derived = deriveThreadState({
+      events, subagents, status, approvals, pullRequest, crew, issues,
+      worker: history && { ...history, settling: Boolean(end && end.data.turnId !== history.settled?.turnId) },
+    });
+    const previous = this.transitions.get(row.sessionId);
+    const stateSince = previous?.state === derived.state ? previous.stateSince
+      : previous ? new Date().toISOString() : derived.since ?? new Date().toISOString();
+    this.transitions.set(row.sessionId, { state: derived.state, stateSince });
     return {
       ...row,
-      status: this.options.agent.status(row.sessionId),
+      status,
+      approvals,
       state: derived.state,
-      stateSince: derived.since,
-      subagents: derived.subagents,
+      stateSince,
+      stateReason: derived.reason,
+      subagents,
       pullRequest,
       crew,
       issues,
@@ -85,23 +117,16 @@ export class ThreadViewer {
     };
   }
 
-  /**
-   * A captain's workers, each with its own state, report, and open pull request. The landings come
-   * from the captain's own log, and a running worker's newest steer from its own, so the row shows
-   * durable facts rather than something the page remembered.
-   */
-  private async crew(captain: ThreadRow, captainEvents: ReturnType<SessionStore['replay']>): Promise<CrewMember[]> {
+  private crew(captain: ThreadRow, prs: Map<string, PullRequest | undefined>): CrewMember[] {
+    const captainEvents = this.log(captain).events;
     const workers = this.options.workspace.workersOf(captain.id).filter((worker) => !worker.archived);
-    return Promise.all(workers.map(async (worker) => {
-      const view = await this.view(worker);
+    return workers.map((worker) => {
+      const history = workerHistory(captainEvents, worker);
+      const view = this.project(worker, prs.get(worker.id), history);
       const issue = this.options.workspace.issues({ assigneeId: worker.id })
         .find((candidate) => candidate.state !== 'done' && candidate.state !== 'canceled');
-      const landed: Landed | undefined = captainEvents.flatMap((event) => {
-        if (event.type !== 'crew/land' || event.data.workerId !== worker.id) return [];
-        const { target, commit, shortCommit, mode } = event.data;
-        return [{ target, commit, shortCommit, mode, at: event.ts }];
-      }).at(-1);
-      const running = view.status === 'working' || view.status === 'waiting';
+      const { events } = this.log(worker);
+      const turn = openTurn(events);
       return {
         threadId: view.id,
         sessionId: view.sessionId,
@@ -109,6 +134,11 @@ export class ThreadViewer {
         role: view.role ?? 'worker',
         status: view.status,
         state: view.state,
+        stateSince: view.stateSince,
+        stateReason: view.stateReason,
+        approval: view.approvals?.[0],
+        latestSettledTurn: history.settled,
+        verification: turn && view.worktree ? verificationForTurn(events, turn, view.worktree) : history.settled?.verification,
         branch: view.branch,
         base: view.base,
         baseCommit: view.baseCommit,
@@ -118,21 +148,19 @@ export class ThreadViewer {
         pullRequest: view.pullRequest,
         issueId: issue?.id,
         archived: view.archived,
-        landed,
-        steer: running ? steerInOpenTurn(this.options.sessions.replay(worker.sessionId)) : undefined,
+        landed: history.landed,
+        steer: turn ? steerInOpenTurn(events) : undefined,
       };
-    }));
+    });
   }
 
-  private async derive(row: ThreadRow): Promise<Derived> {
+  private log(row: ThreadRow): Log {
     const seq = this.options.sessions.lastSeq(row.sessionId);
-    const cached = this.derived.get(row.sessionId);
+    const cached = this.logs.get(row.sessionId);
     if (cached && cached.seq === seq) return cached;
     const events = this.options.sessions.replay(row.sessionId);
-    const subagents = projectSubagents(events);
-    const { state, since } = deriveThreadState({ events, subagents, pullRequest: await this.pullRequest(row) });
-    const next: Derived = { seq, state, since, subagents };
-    this.derived.set(row.sessionId, next);
+    const next = { seq, events, subagents: projectSubagents(events) };
+    this.logs.set(row.sessionId, next);
     return next;
   }
 
@@ -140,14 +168,9 @@ export class ThreadViewer {
     const reader = this.options.pullRequests;
     if (!reader || !row.branch) return undefined;
     const cached = this.pullRequests.get(row.sessionId);
-    if (cached && Date.now() - cached.at < this.ttl) return cached.value;
-    let value: PullRequest | undefined;
-    try {
-      value = await reader.read({ cwd: row.cwd, branch: row.branch });
-    } catch {
-      value = undefined;
-    }
-    this.pullRequests.set(row.sessionId, { at: Date.now(), value });
+    if (cached && cached.branch === row.branch && Date.now() - cached.at < this.ttl) return cached.value;
+    const value = reader.read({ cwd: row.cwd, branch: row.branch }).catch(() => undefined);
+    this.pullRequests.set(row.sessionId, { at: Date.now(), branch: row.branch, value });
     return value;
   }
 }

@@ -22,6 +22,41 @@ export function threadState(thread: Thread): ThreadState {
   return thread.state ?? statusFallback[thread.status];
 }
 
+export function putThread(threads: Thread[], snapshot: Thread): Thread[] {
+  if (snapshot.archived) return threads.filter(({ id }) => id !== snapshot.id);
+  const index = threads.findIndex(({ id }) => id === snapshot.id);
+  return index === -1 ? [...threads, snapshot] : threads.with(index, snapshot);
+}
+
+export function syncProject(threads: Thread[], projectId: string, snapshots: Thread[]): Thread[] {
+  const rows = new Map(snapshots.filter((item) => item.projectId === projectId && !item.archived).map((item) => [item.id, item]));
+  return [...threads.filter((item) => item.projectId !== projectId), ...rows.values()];
+}
+
+export function boardSignals(threads: Thread[]) {
+  const decisions = new Map<string, string>();
+  const settled = new Map<string, string>();
+  for (const thread of threads) {
+    for (const request of thread.approvals ?? []) decisions.set(request.requestId, `${thread.title} · ${request.call.name}`);
+    for (const child of thread.subagents ?? []) {
+      if (child.approval) decisions.set(child.approval.requestId, `${child.title} · ${child.approval.call.name}`);
+    }
+    for (const issue of thread.issues ?? []) {
+      if (issue.state === 'needs-you') decisions.set(issue.id, `#${issue.number} · ${issue.title}`);
+    }
+    for (const member of thread.crew ?? []) {
+      if (member.approval) decisions.set(member.approval.requestId, `${member.title} · ${member.approval.call.name}`);
+      const turn = member.latestSettledTurn;
+      if (turn) {
+        const outcome = turn.commitResult === 'failed' || turn.outcome === 'failed' ? 'failed'
+          : turn.outcome === 'cancelled' ? 'stopped' : 'finished';
+        settled.set(`${member.threadId}:${turn.turnId}`, `${member.title} · ${outcome}`);
+      }
+    }
+  }
+  return { decisions, settled };
+}
+
 export function groupBoard(threads: Thread[]) {
   const groups = new Map<ThreadState, Thread[]>();
   for (const thread of threads) {
@@ -60,6 +95,7 @@ export function relativeTime(value: string | undefined, now: number): string | u
 
 /** The one line under a board title: what the swarm is doing, or what the pull request needs. */
 export function threadSummary(thread: Thread): string | undefined {
+  if (thread.stateReason) return thread.stateReason;
   const swarm = thread.subagents ?? [];
   const waiting = thread.state === 'waiting-approval' ? 'approval needed' : undefined;
   if (waiting) return waiting;

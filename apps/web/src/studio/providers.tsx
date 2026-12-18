@@ -22,7 +22,7 @@ export async function testProviderConnection(id: string): Promise<ProviderTest> 
 type Feedback = { tone: 'ok' | 'fail' | 'note'; lead?: string; text: string; detail?: string };
 
 function stateLabel(provider: ProviderInfo): { text: string; tone: 'local' | 'environment' | 'stored' | 'none' | 'problem' } {
-  if (provider.id === 'demo') return { text: 'Local, no key', tone: 'local' };
+  if (provider.id === 'demo') return { text: 'Simulated', tone: 'local' };
   if (provider.problem && !provider.configured) return { text: 'Key unusable', tone: 'problem' };
   if (provider.source === 'environment') {
     return { text: provider.hint ? `Environment · ${provider.hint}` : 'Environment', tone: 'environment' };
@@ -154,7 +154,7 @@ function ProviderRow({ provider, open, disabled, onToggle, onProviders }: {
       </p>
       {provider.problem && <p role="status" className={styles.error}><CircleAlert size={15} />{provider.problem}</p>}
       {provider.id === 'demo'
-        ? <p className={styles.help}>The demo is scripted, runs locally, and needs no key. Every thread works on it when nothing else is configured.</p>
+        ? <p className={styles.help}>Demo is scripted. It cannot edit files or run tests in your project.</p>
         : <>
           {fromEnvironment
             ? <p className={styles.help}>
@@ -237,7 +237,7 @@ export function ProvidersPanel({ providers, selected, disabled, onProviders }: {
 
   return <section className={styles.providers} aria-labelledby={`${id}-title`}>
     <div className={styles.field}>
-      <h3 id={`${id}-title`} className={styles.providerTitle}>API keys</h3>
+      <h3 id={`${id}-title`} className={styles.providerTitle}>Providers · API keys</h3>
       <p className={styles.help}>Bring a key for any provider. Every key stays in this app&apos;s home directory on this machine.</p>
     </div>
     <ul className={styles.providerList}>

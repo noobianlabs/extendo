@@ -1,4 +1,7 @@
-import type { NoticeMessage, PullRequest, SessionEvent, SteerPin, Subagent, SubagentActivity, ThreadState } from './index.js';
+import type {
+  AgentStatus, ApprovalRequest, CrewMember, CrewTurnSettlement, Issue, Landed, NoticeMessage,
+  PullRequest, SessionEvent, SteerPin, Subagent, SubagentActivity, ThreadState,
+} from './index.js';
 
 /**
  * Folds the durable subagent events into the live swarm a thread shows. The events are the only
@@ -76,7 +79,7 @@ export function projectSubagents(events: readonly SessionEvent[]): Subagent[] {
       }
       case 'subagent/approval-answered': {
         const subagent = subagents.get(event.data.subagentId);
-        if (!subagent) break;
+        if (!subagent || subagent.approval?.requestId !== event.data.requestId) break;
         if (subagent.state === 'waiting-approval') subagent.state = 'running';
         delete subagent.approval;
         break;
@@ -92,11 +95,23 @@ export interface ThreadStateInput {
   events: readonly SessionEvent[];
   pullRequest?: PullRequest;
   subagents?: Subagent[];
+  status?: AgentStatus;
+  approvals?: ApprovalRequest[];
+  crew?: CrewMember[];
+  issues?: Issue[];
+  worker?: {
+    baseCommit?: string;
+    settled?: CrewTurnSettlement;
+    settledAt?: string;
+    landed?: Landed;
+    settling?: boolean;
+  };
 }
 
 export interface ThreadStateResult {
   state: ThreadState;
   since?: string;
+  reason?: string;
 }
 
 /** The most recent turn/start that has no turn/end after it. */
@@ -120,11 +135,11 @@ export function noticeFor(event: SessionEvent): NoticeMessage | undefined {
     return { role: 'notice', id: `wake-${event.seq}`, kind: 'crew-wake', workerId, title, outcome, content: report, at: event.ts };
   }
   if (event.type === 'crew/land') {
-    const { workerId, branch, target, commit, shortCommit, mode } = event.data;
+    const { workerId, branch, target, head, commit, shortCommit, mode } = event.data;
     return {
       role: 'notice', id: `land-${event.seq}`, kind: 'crew-land', workerId,
       title: `Landed ${branch}`, target, commit, mode, at: event.ts,
-      content: `Into ${target} as ${shortCommit}, ${mode === 'fast-forward' ? 'fast-forwarded' : 'merged with a merge commit'}.`,
+      content: `${head ? `${head} → ` : 'Into '}${target} as ${shortCommit}, ${mode === 'fast-forward' ? 'fast-forwarded' : 'merged with a merge commit'}.`,
     };
   }
   return undefined;
@@ -138,26 +153,86 @@ export function steerInOpenTurn(events: readonly SessionEvent[]): SteerPin | und
   return last && last.type === 'crew/steer' ? { mode: last.data.mode, text: last.data.text, at: last.ts } : undefined;
 }
 
-/**
- * Derives what a thread needs from a person. Approval blocks first, then running work, then the
- * queue, then an open pull request waiting on review. A finished thread reads as done or failed.
- */
-export function deriveThreadState({ events, pullRequest, subagents }: ThreadStateInput): ThreadStateResult {
-  const swarm = subagents ?? projectSubagents(events);
-  const last = events.at(-1);
-  if (swarm.some(({ state }) => state === 'waiting-approval')) return { state: 'waiting-approval', since: last?.ts };
-  if (openTurn(events)) return { state: 'working', since: last?.ts };
-  if (swarm.some(({ state }) => state === 'running')) return { state: 'working', since: last?.ts };
-  if (swarm.some(({ state }) => state === 'queued')) return { state: 'queued', since: last?.ts };
-  if (pullRequest && pullRequest.state === 'open' && !pullRequest.draft) {
-    const waiting = pullRequest.checks === 'pending' || pullRequest.checks === 'failing' ||
-      pullRequest.review === 'pending' || pullRequest.review === 'changes-requested';
-    if (waiting) return { state: 'waiting-review', since: last?.ts };
+function reviewReason(pr?: PullRequest) {
+  if (!pr || pr.state !== 'open' || pr.draft || pr.merged) return;
+  const reason = pr.checks === 'failing' ? 'checks failing' : pr.review === 'changes-requested' ? 'changes requested'
+    : pr.checks === 'pending' ? 'checks pending' : pr.review === 'pending' ? 'waiting on review' : undefined;
+  return reason && `#${pr.number} · ${reason}`;
+}
+
+function workerResult({ settled, settledAt, baseCommit, landed }: NonNullable<ThreadStateInput['worker']>): ThreadStateResult | undefined {
+  if (!settled) return;
+  const { head, commitResult, commitError, outcome } = settled;
+  if (commitResult === 'failed') return { state: 'failed', since: settledAt, reason: `Commit failed${commitError ? `: ${commitError}` : ''}` };
+  const stopped = outcome === 'cancelled' ? 'Stopped · changes kept' : undefined;
+  if (head && landed?.head === head) {
+    return { state: 'done', since: landed.at, reason: stopped ?? `Landed ${head.slice(0, 7)} → ${landed.target}` };
   }
+  if (head && baseCommit === head) return { state: 'done', since: settledAt, reason: stopped ?? 'Finished · no changes' };
+  if (head && (baseCommit || commitResult === 'committed')) {
+    return { state: 'waiting-review', since: settledAt, reason: `${stopped ?? 'Finished'} · review` };
+  }
+  return { state: 'waiting-review', since: settledAt, reason: 'Change unknown · re-read the branch' };
+}
+
+export function deriveThreadState({
+  events, pullRequest, subagents, status, approvals = [], crew = [], issues = [], worker,
+}: ThreadStateInput): ThreadStateResult {
+  const swarm = subagents ?? projectSubagents(events);
+  const members = crew.filter((member) => !member.archived);
+  const waiting = members.filter((member) => member.approval || member.state === 'waiting-approval');
+  const running = members.filter(({ state }) => state === 'working');
+  const queued = members.filter(({ state }) => state === 'queued');
+  const failed = members.filter(({ state }) => state === 'failed');
+  const review = members.filter(({ state }) => state === 'waiting-review');
+  const finished = members.filter(({ state }) => state === 'done' || state === 'waiting-review');
+  const decisions = issues.filter(({ state }) => state === 'needs-you');
+  const children = swarm.filter(({ state }) => state === 'waiting-approval');
+  const approvalCount = approvals.length + children.length + waiting.length;
+  const counts = [
+    approvalCount && `${approvalCount} approval${approvalCount === 1 ? '' : 's'}`,
+    decisions.length && `${decisions.length} issue${decisions.length === 1 ? '' : 's'}`,
+    running.length && `${running.length} running`, queued.length && `${queued.length} queued`,
+    failed.length && `${failed.length} failed`, finished.length && `${finished.length} finished`,
+  ].filter(Boolean).join(' · ');
+  const result = (state: ThreadState, since?: string, reason?: string): ThreadStateResult => ({
+    state, since, reason: [reason, members.length > 1 || approvalCount + decisions.length > 1 ? counts : undefined].filter(Boolean).join(' · ') || undefined,
+  });
+  const memberResult = (state: ThreadState, member: CrewMember, reason: string) =>
+    result(state, member.stateSince, `${member.title} · ${reason}`);
+  const request = approvals[0];
+  if (request) return result('waiting-approval', events.findLast((event) =>
+    event.type === 'tool/call' && event.data.call.id === request.call.id)?.ts, request.call.name);
+  if (children[0]) return result('waiting-approval', events.findLast((event) =>
+    event.type === 'subagent/approval' && event.data.subagentId === children[0]?.id)?.ts,
+  `${children[0].title} · ${children[0].approval?.call.name ?? 'approval needed'}`);
+  if (waiting[0]) return memberResult('waiting-approval', waiting[0], waiting[0].approval?.call.name ?? waiting[0].stateReason ?? 'approval needed');
+  if (decisions[0]) return result('waiting-approval', decisions[0].updatedAt, `#${decisions[0].number} · ${decisions[0].title}`);
+  const start = events.findLast((event) => event.type === 'turn/start');
   const lastEnd = events.findLast((event) => event.type === 'turn/end');
-  if (lastEnd) return { state: lastEnd.data.outcome === 'failed' ? 'failed' : 'done', since: lastEnd.ts };
-  if (events.length) return { state: 'done', since: last?.ts };
-  return { state: 'idle' };
+  const child = swarm.find(({ state }) => state === 'running');
+  if (running[0]) return memberResult('working', running[0], members.length === 1 ? '1 worker running' : 'running');
+  if (worker?.settling) return result('working', lastEnd?.ts, 'Settling changes');
+  if (openTurn(events) || status === 'working' || status === 'waiting') return result('working', start?.ts);
+  if (child) return result('working', child.startedAt, `${child.title} · running`);
+  if (queued[0]) return memberResult('queued', queued[0], 'queued');
+  const next = swarm.find(({ state }) => state === 'queued');
+  if (next) return result('queued', events.findLast((event) =>
+    event.type === 'subagent/spawned' && event.data.subagentId === next.id)?.ts, `${next.title} · queued`);
+  if (failed[0]) return memberResult('failed', failed[0], failed[0].stateReason ?? 'failed');
+  if (lastEnd?.data.outcome === 'failed' || status === 'failed') return result('failed', lastEnd?.ts, lastEnd?.data.error ?? 'Turn failed');
+  const failure = swarm.find(({ state, parentTurnId }) => state === 'failed' && (!parentTurnId || parentTurnId === lastEnd?.data.turnId));
+  if (failure) return result('failed', failure.endedAt, `${failure.title} · ${failure.error ?? 'failed'}`);
+  const change = worker && workerResult(worker);
+  if (change?.state === 'failed') return change;
+  if (review[0]) return memberResult('waiting-review', review[0], review[0].stateReason ?? 'finished · review');
+  if (change?.state === 'waiting-review') return change;
+  const pr = reviewReason(pullRequest);
+  if (pr) return result('waiting-review', lastEnd?.ts, pr);
+  if (change) return change;
+  if (finished[0]) return memberResult('done', finished[0], finished[0].stateReason ?? 'finished');
+  if (lastEnd) return result('done', lastEnd.ts, lastEnd.data.outcome === 'cancelled' ? 'Stopped · changes kept' : undefined);
+  return result('idle', events.find((event) => event.type === 'session/created')?.ts);
 }
 
 export function subagentCounts(subagents: readonly Subagent[]): Record<'running' | 'queued' | 'waiting' | 'failed' | 'done', number> {

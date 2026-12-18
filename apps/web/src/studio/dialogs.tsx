@@ -1,10 +1,11 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent, ReactNode, RefObject } from 'react';
 import {
   ArrowDown, ArrowUp, ChevronDown, CircleAlert, CornerDownLeft, FolderOpen,
-  MessageSquare, Moon, Search, Settings2, Sun, X, Zap,
+  MessageSquare, Moon, Search, Settings2, Sun, Users, X, Zap,
 } from 'lucide-react';
-import type { ProviderInfo, Settings, Thread } from '@extendo/contracts';
+import type { Project, ProviderInfo, Settings, Thread } from '@extendo/contracts';
+import { api } from '../api';
 import { ProvidersPanel } from './providers';
 import styles from './dialogs.module.css';
 
@@ -265,7 +266,7 @@ function FormFooter({
 }: { label: string; pendingLabel: string; pending: boolean; valid: boolean; onClose: () => void }) {
   return <footer className={styles.formFoot}>
     <button type="button" className={styles.secondary} disabled={pending} onClick={onClose}>Cancel</button>
-    <button type="submit" className={styles.primary} disabled={!valid} aria-disabled={pending || undefined}>
+    <button type="submit" className={styles.primary} disabled={!valid || pending} aria-busy={pending}>
       {pending ? pendingLabel : label}
     </button>
   </footer>;
@@ -371,7 +372,7 @@ function SettingsContent({ settings, providers, theme, onTheme, onSave, onProvid
               }}>
               {!provider && <option value={providerId}>{providerId || 'No provider available'}</option>}
               {providers.map((item) => <option key={item.id} value={item.id}>
-                {item.name}{!item.configured ? ' (not configured)' : ''}
+                {item.name}{item.id === 'demo' ? ' (simulated)' : !item.configured ? ' (not configured)' : ''}
               </option>)}
             </select>
             <ChevronDown size={14} />
@@ -380,7 +381,7 @@ function SettingsContent({ settings, providers, theme, onTheme, onSave, onProvid
             {!provider?.configured ? <>
               {'No key yet. Add one under API keys below'}
               {provider?.env ? <>{', or set '}<code>{provider.env}</code>{' and restart.'}</> : '.'}
-            </> : provider.id === 'demo' ? 'Demo runs locally without an API key.'
+            </> : provider.id === 'demo' ? 'Demo is simulated. It cannot edit or test this repository.'
               : provider.source === 'environment' ? 'Connected through a key in the server environment.'
                 : 'Configured with a key stored on this machine.'}
           </p>
@@ -424,6 +425,63 @@ export function SettingsDialog({ open, ...props }: SettingsProps) {
   return open ? <SettingsContent {...props} /> : null;
 }
 
+export function CaptainDialog({ project, title, onTitle, provider, model, onSettings, onCreate, onClose }: {
+  project: Project;
+  title: string;
+  onTitle: (value: string) => void;
+  provider?: ProviderInfo;
+  model?: string;
+  onSettings: () => void;
+  onCreate: (branch: string) => Promise<void>;
+  onClose: () => void;
+}) {
+  const id = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const [branch, setBranch] = useState('');
+  const [problem, setProblem] = useState('');
+  const [read, setRead] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    setBranch('');
+    setProblem('');
+    void api<{ branch: string }>(`/projects/${encodeURIComponent(project.id)}/captain-base`, { signal: controller.signal })
+      .then((base) => { if (!controller.signal.aborted) setBranch(base.branch); })
+      .catch((cause) => { if (!controller.signal.aborted) setProblem(cause instanceof Error ? cause.message : 'Could not read the current branch.'); });
+    return () => controller.abort();
+  }, [project.id, read]);
+  const { pending, error, setError, submit } = useSave(() => onCreate(branch), onClose, 'Could not create the captain.');
+  const ready = Boolean(provider?.configured && provider.id !== 'demo' && model);
+  const valid = Boolean(title.trim() && branch && ready);
+  return <Modal titleId={`${id}-heading`} initialFocus={input} onClose={onClose} pending={pending}>
+    <DialogHeader titleId={`${id}-heading`} title="New captain" icon={<Users size={17} />} pending={pending} onClose={onClose} />
+    <form className={styles.form} onSubmit={(event) => valid ? void submit(event) : event.preventDefault()}>
+      <div className={styles.formBody}>
+        <div className={styles.field}>
+          <label htmlFor={`${id}-name`}>Captain title</label>
+          <input id={`${id}-name`} ref={input} className={styles.monoInput} dir="auto" autoComplete="off"
+            required maxLength={240} value={title} disabled={pending} placeholder="What will this crew work on?"
+            onChange={(event) => { onTitle(event.target.value); setError(''); }} />
+        </div>
+        <div className={styles.field}>
+          <strong><bdi>{project.name}</bdi></strong>
+          <p className={styles.providerFacts}><bdi dir="ltr">{project.path}</bdi></p>
+          {problem ? <p className={styles.error} role="alert">{problem}</p>
+            : <p className={styles.help} role="status">{branch ? <>Current branch: <code dir="ltr">{branch}</code>. Workers get their own branches.</> : 'Reading branch…'}</p>}
+          {(problem || error) && <button type="button" className={styles.secondary} disabled={pending}
+            onClick={() => { setError(''); setBranch(''); setRead(read + 1); }}>Re-read the branch</button>}
+        </div>
+        <div className={styles.field}>
+          <p className={styles.providerFacts}>{provider?.name ?? 'No provider'} · {model}{provider?.baseUrl && <> · <bdi dir="ltr">{provider.baseUrl}</bdi></>}</p>
+          {!ready && <p className={styles.help}>{provider?.id === 'demo' && 'Demo is simulated. '}Choose a configured provider to direct real work.</p>}
+          <button type="button" className={styles.secondary} disabled={pending} onClick={onSettings}>Settings → Providers</button>
+        </div>
+        {error && <p className={styles.error} role="alert">{error}</p>}
+      </div>
+      <FormFooter label="Create captain" pendingLabel="Creating…" pending={pending} valid={valid} onClose={onClose} />
+    </form>
+  </Modal>;
+}
+
 type OpenProjectProps = { open: boolean; onSave: (path: string) => Promise<void>; onClose: () => void };
 
 function OpenProjectContent({ onSave, onClose }: Omit<OpenProjectProps, 'open'>) {
@@ -441,9 +499,10 @@ function OpenProjectContent({ onSave, onClose }: Omit<OpenProjectProps, 'open'>)
           <label htmlFor={`${id}-directory`}>Local directory</label>
           <input id={`${id}-directory`} ref={inputRef} className={styles.monoInput} type="text"
             dir="ltr" placeholder="/path/to/project" autoComplete="off" spellCheck={false} required
-            disabled={pending} value={path} aria-describedby={error ? `${id}-error` : undefined}
+            disabled={pending} value={path} aria-describedby={`${id}-help${error ? ` ${id}-error` : ''}`}
             aria-invalid={error ? true : undefined}
             onChange={(event) => { setPath(event.target.value); setError(''); }} />
+          <p className={styles.help} id={`${id}-help`}>Enter a path on the machine running Ock.</p>
           {error && <p id={`${id}-error`} role="alert" className={styles.error}><CircleAlert size={15} />{error}</p>}
         </div>
       </div>
