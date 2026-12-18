@@ -74,6 +74,7 @@ export interface Tool<I = unknown, O = unknown> {
   input: z.ZodType<I>;
   readOnly?: boolean;
   needsApproval?: boolean;
+  approval?: 'once';
   execute(input: I, ctx: ToolCtx): Promise<O>;
 }
 
@@ -159,6 +160,8 @@ export interface SubagentActivity {
 export interface SubagentApproval {
   requestId: string;
   call: ToolCall;
+  oneShot?: true;
+  cwd?: string;
 }
 
 export interface Subagent {
@@ -264,7 +267,9 @@ export interface Events extends Omit<SessionEventData, 'session/created'> {
   'tool/approval': ApprovalRequest;
   'tool/approval-answered': { sessionId: string; requestId: string; decision: ApprovalDecision };
   'pull-request/updated': { sessionId: string; pullRequest: PullRequest };
+  'thread/changed': { sessionId: string; projectId?: string };
   'thread/updated': { thread: Thread };
+  'threads/snapshot': { projectId: string; threads: Thread[] };
   'fs/read': { sessionId: string; path: string };
   'fs/write': { sessionId: string; path: string };
   'tools/register': { name: string };
@@ -500,7 +505,7 @@ const methods = {
   }),
   cancel: z.object({ sessionId }),
   'answer-approval': z.object({ sessionId, requestId: z.string().min(1).max(128), decision: z.enum(['allow', 'deny', 'always']) }),
-  subscribe: z.object({ sessionId, afterSeq: z.number().int().nonnegative().optional() }),
+  subscribe: z.object({ sessionId, afterSeq: z.number().int().nonnegative().optional(), projectId: selection.optional() }),
   unsubscribe: z.object({ sessionId }),
   'subagent-steer': z.object({ sessionId, subagentId, message: z.string().trim().min(1).max(32_000) }),
   'subagent-stop': z.object({ sessionId, subagentId }),
@@ -526,7 +531,7 @@ export interface RpcResults {
   'send-message': { turnId?: string; mode: MessageDelivery };
   cancel: { cancelled: boolean };
   'answer-approval': { accepted: boolean };
-  subscribe: { lastSeq: number; status: AgentStatus; approvals: ApprovalRequest[] };
+  subscribe: { lastSeq: number; status: AgentStatus; approvals: ApprovalRequest[]; projectId?: string };
   unsubscribe: { ok: true };
   'subagent-steer': { steered: boolean };
   'subagent-stop': { stopped: boolean };
@@ -536,7 +541,7 @@ export type RpcResponse<M extends keyof RpcResults = keyof RpcResults> =
   | { id: RpcId; result: RpcResults[M] }
   | { id: RpcId | null; error: { code: string; message: string } };
 
-export type RpcEventName = 'session/event' | 'agent/status' | 'agent/error' | 'assistant/delta' | 'assistant/tool-call' | 'tool/approval' | 'tool/approval-answered' | 'pull-request/updated' | 'thread/updated';
+export type RpcEventName = 'session/event' | 'agent/status' | 'agent/error' | 'assistant/delta' | 'assistant/tool-call' | 'tool/approval' | 'tool/approval-answered' | 'pull-request/updated' | 'thread/updated' | 'threads/snapshot';
 export type RpcEvent = { [K in RpcEventName]: { event: K; data: Events[K] } }[RpcEventName];
 export type RpcServerFrame = RpcResponse | RpcEvent;
 
