@@ -245,6 +245,11 @@ setTimeout(() => {
   ]);
   assert.equal(blocked.find((event) => event.data.result.callId === 'unrelated').data.result.approval, 'not-approved');
   assert.equal(existsSync(join(awaiting.worktree, 'ran-sentinel.txt')), false);
+  const claim = await request(app, `/api/crew/${awaiting.threadId}/steer`, { text: 'Report without running a command.' });
+  assert.equal(claim.delivered, 'turn');
+  await until(async () => (await workerSnapshot())?.latestSettledTurn?.turnId === claim.turnId, 'claim-only turn settlement');
+  await row().getByText('No test command recorded for this turn.').waitFor();
+  assert.equal(await row().getByText('Command exited 0', { exact: true }).count(), 0);
   assert.equal(readFileSync(join(repo, 'answer.txt'), 'utf8'), '41\n');
   assert.equal(git('rev-parse', 'HEAD'), base);
   assert.equal(git('status', '--porcelain'), '');
