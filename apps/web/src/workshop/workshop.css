@@ -1,7 +1,21 @@
 /* The workshop's width, shared by the panel and by the transcript that gives up that width. */
 :root {
-  --workshop-width: min(var(--rail-wide, 560px), 46vw);
+  --workshop-width: min(var(--rail-wide), 46vw);
   --workshop-inset: var(--workshop-width);
+}
+
+.cm-editor .cm-scroller {
+  font: var(--type-mono);
+  letter-spacing: var(--track-mono);
+}
+
+.cm-editor .cm-scroller .cm-gutters {
+  color: var(--muted-2);
+}
+
+.cm-editor.cm-focused:has([contenteditable="true"]) {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 
 @media (max-width: 1100px) {

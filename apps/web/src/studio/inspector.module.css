@@ -194,10 +194,12 @@
   min-block-size: 0;
   overflow: auto;
   overscroll-behavior: contain;
+  overflow-wrap: anywhere;
 }
 
 .sessionState {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   min-block-size: 36px;
@@ -273,11 +275,11 @@
 }
 
 .panel svg[data-state="queued"] {
-  color: var(--muted-3);
+  color: var(--muted-2);
 }
 
 .panel svg[data-state="done"] {
-  color: var(--success);
+  color: var(--success-text);
 }
 
 .panel svg[data-state="running"] {
@@ -285,7 +287,7 @@
 }
 
 .panel svg[data-state="failed"] {
-  color: var(--destructive);
+  color: var(--destructive-text);
 }
 
 .files {
@@ -306,7 +308,7 @@
 }
 
 .fileRow[aria-expanded="true"] {
-  background: var(--secondary);
+  background: var(--surface-selected);
 }
 
 .path {
@@ -318,12 +320,14 @@
   font: var(--type-mono);
 }
 
-.pathParent,
-.fileName {
+.pathParent {
+  direction: rtl;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.pathParent::after { content: "\200e"; }
 
 .fileName {
   flex: 0 0 auto;
@@ -351,11 +355,11 @@
 }
 
 .addition {
-  color: var(--success);
+  color: var(--success-text);
 }
 
 .deletion {
-  color: var(--destructive);
+  color: var(--destructive-text);
 }
 
 .chevron {
@@ -493,7 +497,7 @@
 
 @media (hover: hover) and (pointer: fine) {
   .close:hover,
-  .fileRow:hover {
+  .fileRow:not([aria-expanded="true"]):hover {
     background: var(--secondary);
     color: var(--text);
   }
@@ -507,6 +511,10 @@
   .close,
   .tabs button,
   .fileRow {
-    min-block-size: 40px;
+    min-block-size: var(--row-height);
   }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chevron { transition: none; }
 }

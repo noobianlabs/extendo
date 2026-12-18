@@ -4,7 +4,21 @@ body { margin: 0; overflow: hidden; color: var(--text); }
 button, input, textarea, select { font: inherit; letter-spacing: inherit; }
 button { touch-action: manipulation; }
 svg.lucide { stroke-width: var(--icon-stroke); }
-::selection { background: var(--accent-soft); color: var(--text); }
+::selection { background: var(--surface-selected); color: var(--text); }
+code, pre, kbd, samp, bdi[dir="ltr"] {
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-transform: none;
+  font: var(--type-mono);
+  letter-spacing: var(--track-mono);
+}
+
+@media (pointer: coarse) {
+  #root :is(button, summary, [role="option"], [role="tab"], label:has(> input:is([type="radio"], [type="checkbox"]))) {
+    min-block-size: var(--row-height);
+    min-inline-size: var(--row-height);
+  }
+}
 
 :where(button, [role="tab"], [role="option"], [role="menuitemradio"], summary, a, label:has(> input[type="radio"])) {
   transition:
@@ -66,16 +80,15 @@ svg.lucide { stroke-width: var(--icon-stroke); }
   gap: var(--space-2);
   min-inline-size: 0;
   color: var(--accent);
-  font: var(--type-micro);
-  letter-spacing: var(--track-micro);
-  text-transform: uppercase;
+  font: var(--type-mono);
+  letter-spacing: var(--track-mono);
 }
 
 .extendo-seam::before {
   content: "";
   flex: 1 1 auto;
   order: 2;
-  block-size: 1px;
+  block-size: var(--hairline);
   background: var(--accent-line);
   clip-path: inset(0);
   transition: clip-path var(--dur-3) var(--ease-seam);
@@ -100,10 +113,15 @@ svg.lucide { stroke-width: var(--icon-stroke); }
   .extendo-seam > * { opacity: 0; }
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .extendo-seam::before,
+  .extendo-seam[data-drawing]::before { clip-path: none; transition: none; }
+}
+
 .extendo-main { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; position: relative; }
 .extendo-home { min-height: 100%; display: grid; place-content: center; justify-items: center; gap: var(--space-3); padding: var(--space-6); text-align: center; }
 .extendo-home svg { color: var(--muted-2); }
-.extendo-home h1 { margin: var(--space-1) 0 0; font: var(--type-title); letter-spacing: var(--track-title); text-wrap: balance; }
+.extendo-home h1 { margin: var(--space-1) 0 0; font: var(--type-title); letter-spacing: var(--track-title); text-wrap: balance; overflow-wrap: anywhere; }
 .extendo-home p { max-width: 36ch; margin: 0; color: var(--muted-1); overflow-wrap: anywhere; text-wrap: pretty; }
 .extendo-home button,
 .extendo-notice button {
@@ -112,13 +130,20 @@ svg.lucide { stroke-width: var(--icon-stroke); }
   justify-content: center;
   min-block-size: var(--control-height);
   padding: 0 var(--space-3);
-  border: var(--hairline) solid var(--border-3);
+  border: var(--hairline) solid var(--control-border);
   border-radius: var(--radius);
   background: transparent;
   color: var(--text);
   cursor: pointer;
 }
-.extendo-home button { margin-block-start: var(--space-2); }
+.extendo-home button:first-of-type {
+  margin-block-start: var(--space-2);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 560;
+}
+
+.extendo-home button + button { border-color: transparent; color: var(--muted-1); }
 .extendo-notice {
   position: absolute;
   z-index: 2;
