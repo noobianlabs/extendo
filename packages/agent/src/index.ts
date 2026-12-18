@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
-import type { AgentStatus, ApprovalDecision, ApprovalRequest, Command, Ctx, JsonValue, ModelRequest, ModelUsage, Plugin, Provider, Registry, Session, SessionEventInput, StepRef, Tool, ToolCall, ToolCtx, ToolResult, TurnOutcome } from '@extendo/contracts';
+import type { AgentStatus, ApprovalDecision, ApprovalRequest, Command, Ctx, InputAuthor, JsonValue, ModelRequest, ModelUsage, Plugin, Provider, Registry, Session, SessionEventInput, StepRef, Tool, ToolCall, ToolCtx, ToolResult, TurnOutcome } from '@extendo/contracts';
 import { createRegistry } from '@extendo/kernel';
 import { projectModelMessages, type SessionStore } from '@extendo/session';
 import { z } from 'zod';
@@ -23,7 +23,9 @@ export interface TurnHandle {
 export interface SendOptions {
   provider: string;
   model: string;
+  author?: InputAuthor;
   interactive?: boolean;
+  approveOnce?: (call: ToolCall, context: ToolCtx) => boolean;
   /**
    * Answers an approval without a person. Delegated work runs unattended, so a worker's turn
    * supplies a policy that approves only what its own worktree confines. Returning true allows the
@@ -76,7 +78,7 @@ export interface AgentRuntime {
   approvals(sessionId: string): ApprovalRequest[];
   answer(sessionId: string, requestId: string, decision: ApprovalDecision): boolean;
   /** Delivers input to the running turn at its next step. Returns false when no turn is running. */
-  steer(sessionId: string, input: string): boolean;
+  steer(sessionId: string, input: string, author?: InputAuthor): boolean;
   /**
    * Ends the running turn and starts one with `input` after it settles. The cancelled turn keeps its
    * own `turn/end` outcome, so its partial work is never mistaken for a completed turn. Resolves once

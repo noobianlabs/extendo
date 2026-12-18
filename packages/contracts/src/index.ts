@@ -94,6 +94,7 @@ export interface ToolResult {
   name: string;
   output: JsonValue;
   isError: boolean;
+  approval?: 'denied' | 'not-approved' | 'expired';
 }
 
 export type ModelMessage =
@@ -135,6 +136,7 @@ export interface Session {
 
 export type AgentStatus = 'idle' | 'working' | 'waiting' | 'failed';
 export type TurnOutcome = 'completed' | 'cancelled' | 'failed' | 'interrupted';
+export type InputAuthor = 'person' | 'captain' | 'system';
 export type StepRef = { turnId: string; stepId: string };
 
 /** What a thread needs from a person, derived from durable state. */
@@ -214,7 +216,7 @@ export interface SessionEventData {
   'turn/end': { turnId: string; outcome: TurnOutcome; error?: string };
   'step/start': StepRef;
   'step/end': StepRef & { outcome: TurnOutcome; usage?: ModelUsage };
-  'user/message': { turnId: string; messageId: string; content: string };
+  'user/message': { turnId: string; messageId: string; content: string; author?: InputAuthor };
   'assistant/message': StepRef & { messageId: string; content: string; reasoning?: string };
   'assistant/attempt': StepRef & { content: string; reasoning?: string; error: string };
   'tool/call': StepRef & { call: ToolCall };
@@ -228,11 +230,11 @@ export interface SessionEventData {
   'subagent/steered': { subagentId: string; message: string };
   'subagent/approval': { subagentId: string; request: ApprovalRequest };
   'subagent/approval-answered': { subagentId: string; requestId: string; decision: ApprovalDecision };
-  'crew/wake': { workerId: string; workerSessionId: string; title: string; turnId: string; outcome: TurnOutcome; report: string };
+  'crew/wake': CrewTurnSettlement & { workerId: string; workerSessionId: string; title: string; report: string };
   /** A captain steered a running worker: `queue` lands at its next step, `interrupt` ends the turn first. */
   'crew/steer': { workerId: string; mode: SteerMode; text: string; turnId?: string };
   /** A captain landed a worker's branch on the branch the crew was cut from. */
-  'crew/land': { workerId: string; branch: string; target: string; commit: string; shortCommit: string; mode: IntegrationMode };
+  'crew/land': { workerId: string; branch: string; target: string; head?: string; commit: string; shortCommit: string; mode: IntegrationMode };
 }
 
 export type SessionEventType = keyof SessionEventData;
@@ -247,6 +249,9 @@ export interface ApprovalRequest extends StepRef {
   requestId: string;
   sessionId: string;
   call: ToolCall;
+  oneShot?: true;
+  cwd?: string;
+  expiresAt?: string;
 }
 
 export interface Events extends Omit<SessionEventData, 'session/created'> {
@@ -320,6 +325,29 @@ export interface IssueComment {
   createdAt: string;
 }
 
+export interface VerificationEvidence {
+  turnId: string;
+  callId: string;
+  command: string;
+  cwd: string;
+  status: 'running' | 'passed' | 'failed' | 'timed-out' | 'cancelled' | 'denied' | 'expired' | 'not-run';
+  exitCode?: number | null;
+  stdout?: string;
+  stderr?: string;
+  truncated?: boolean;
+  timeoutMs?: number;
+  stale?: true;
+}
+
+export interface CrewTurnSettlement {
+  turnId: string;
+  outcome: TurnOutcome;
+  head?: string;
+  commitResult?: 'committed' | 'no-changes' | 'failed' | 'not-attempted';
+  commitError?: string;
+  verification?: VerificationEvidence[];
+}
+
 /** One worker as its captain's crew list shows it: what it is doing, where, and what it last said. */
 export interface CrewMember {
   threadId: string;
@@ -328,6 +356,11 @@ export interface CrewMember {
   role: ThreadRole;
   status: AgentStatus;
   state?: ThreadState;
+  stateSince?: string;
+  stateReason?: string;
+  approval?: ApprovalRequest;
+  latestSettledTurn?: CrewTurnSettlement;
+  verification?: VerificationEvidence[];
   branch?: string;
   /** The branch the worker's own branch was cut from: what its diff is measured against, and where it lands. */
   base?: string;
@@ -348,6 +381,7 @@ export interface CrewMember {
 /** The durable record of one integration: the captain's log keeps it, so a reload still shows it. */
 export interface Landed {
   target: string;
+  head?: string;
   commit: string;
   shortCommit: string;
   mode: IntegrationMode;
@@ -387,6 +421,8 @@ export interface Thread {
   archived?: boolean;
   state?: ThreadState;
   stateSince?: string;
+  stateReason?: string;
+  approvals?: ApprovalRequest[];
   updatedAt?: string;
   pullRequest?: PullRequest;
   subagents?: Subagent[];
@@ -437,7 +473,7 @@ export interface Settings {
 }
 
 export type Message =
-  | { role: 'user'; id: string; turnId: string; content: string }
+  | { role: 'user'; id: string; turnId: string; content: string; author?: InputAuthor }
   | { role: 'assistant'; id: string; turnId: string; stepId: string; content: string; reasoning?: string; tools: { call: ToolCall; result?: ToolResult }[] }
   /** A durable crew notice: a worker finished and its captain's log now carries the report. */
   | { role: 'notice'; id: string; kind: 'crew-wake'; workerId: string; title: string; outcome: TurnOutcome; content: string; at: string }
@@ -505,7 +541,7 @@ export type RpcEvent = { [K in RpcEventName]: { event: K; data: Events[K] } }[Rp
 export type RpcServerFrame = RpcResponse | RpcEvent;
 
 export interface CreateProjectRequest { name?: string; path: string }
-export interface CreateThreadRequest { projectId?: string; title?: string; provider?: string; model?: string }
+export interface CreateThreadRequest { projectId?: string; title?: string; provider?: string; model?: string; role?: 'standalone' | 'captain' }
 export interface UpdateSettingsRequest { provider: string; model?: string }
 
 /** A tool a plugin registered, as the workshop and the capability strip describe it. */
