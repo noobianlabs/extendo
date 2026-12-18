@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { once } from 'node:events';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import type { ApprovalRequest, RpcRequest, RpcResponse, RpcServerFrame, SessionSnapshot, Thread } from '@extendo/contracts';
+import type { ApprovalRequest, Provider, ProviderInfo, Registry, RpcRequest, RpcResponse, RpcServerFrame, SessionSnapshot, Thread } from '@extendo/contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { startServer, type ExtendoServer } from './index.js';
@@ -47,6 +47,20 @@ async function firstThread() {
 }
 
 describe('Extendo transport', () => {
+  it('lists mounted providers after the built-ins without changing built-in configuration', async () => {
+    const { ctx, providerConfig } = server.runtime;
+    const builtins = providerConfig.list();
+    ctx.get<Registry<Provider>>('providers').register(ctx, 'local-plugin', {
+      id: 'local-plugin', async *stream() { yield { type: 'done' }; },
+    });
+    const response = await fetch(server.url + '/api/providers');
+    expect(response.status).toBe(200);
+    const providers = await response.json() as ProviderInfo[];
+    expect(providers).toEqual([...builtins, { id: 'local-plugin', name: 'local-plugin', model: 'local-plugin', configured: true }]);
+    expect(providers.find(({ id }) => id === 'openai')?.configured).toBe(false);
+    expect(providers.find(({ id }) => id === 'demo')?.configured).toBe(true);
+  });
+
   it('creates only the requested role on a usable branch, without an initial turn or duplicate submission', async () => {
     const repo = join(directory, 'project');
     mkdirSync(repo);

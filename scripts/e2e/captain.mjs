@@ -48,6 +48,17 @@ const dialog = page.getByRole('dialog');
 const header = page.locator('.extendo-chrome-header');
 const rows = page.locator('[data-thread-row]');
 const state = (value) => header.locator(`[data-state="${value}"]`).first().waitFor();
+async function checkSurfaces(value, label) {
+  await state(value);
+  await page.waitForFunction(({ value, label }) => {
+    const row = document.querySelector('[data-thread-row][aria-current="page"]');
+    const chip = document.querySelector('.extendo-chrome-runstate');
+    const age = chip?.querySelector('.extendo-chrome-elapsed')?.textContent;
+    const overview = document.querySelector('[role="tabpanel"]:not([hidden])');
+    return age && row?.dataset.state === value && chip?.dataset.state === value && chip.textContent.includes(label)
+      && row.textContent.includes(age) && overview?.textContent.includes(label) && overview.textContent.includes(age);
+  }, { value, label });
+}
 try {
   await page.addInitScript(() => {
     window.WebSocket = class extends WebSocket {
@@ -71,6 +82,9 @@ try {
   await button(dialog, 'Open project').click();
   await button(page.getByRole('main'), 'New captain').waitFor();
   await shot(page, '02-empty');
+  await button(page.getByRole('main'), 'New thread').click();
+  await state('idle');
+  assert.equal(server.runtime.workspace.threads()[0]?.role, 'standalone');
   await page.keyboard.press('Control+k');
   await dialog.getByText('New captain', { exact: true }).click();
   const title = dialog.getByLabel('Captain title');
@@ -110,9 +124,9 @@ try {
   await page.getByText(/No workers yet/).waitFor();
   await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Message');
   const { workspace, viewer, sessions, crew } = server.runtime;
-  const [captain] = await viewer.list();
+  const captain = (await viewer.list()).find(({ role }) => role === 'captain');
   assert.equal(submissions, 1);
-  assert.equal(await rows.count(), 1);
+  assert.equal(await rows.count(), 2);
   assert.equal(captain.role, 'captain');
   assert.equal(captain.title, 'Improve search');
   assert.equal(captain.branch, 'release/search');
@@ -122,11 +136,15 @@ try {
   assert.deepEqual(captain.crew, []);
   assert.equal(calls.length, 0);
   assert.equal(sessions.lastSeq(captain.sessionId), 1);
+  const message = page.getByRole('textbox', { name: 'Message', exact: true });
+  await message.fill('Unsent brief');
+  await page.locator('button[aria-label="Send message"]:enabled').waitFor();
+  await message.clear();
   await shot(page, '05-idle');
   await page.reload();
-  await state('idle');
+  await checkSurfaces('idle', 'Idle');
   await page.getByRole('tab', { name: 'Crew' }).waitFor();
-  assert.equal(await rows.first().getAttribute('aria-current'), 'page');
+  assert.equal(await page.locator('[aria-current="page"]').getAttribute('data-thread-row'), captain.id);
   console.log('Unseeded creation, lost-response reconciliation and reload:', captain.id, captain.branch, captain.model);
 
   const selected = rows.filter({ hasText: 'Improve search' });
@@ -138,24 +156,45 @@ try {
   const issue = workspace.createIssue(workspace.project(captain.projectId), {
     captainId: captain.id, title: 'Which parser?', state: 'needs-you',
   });
-  await state('waiting-approval');
-  assert.equal(await rows.count(), 2);
+  await checkSurfaces('waiting-approval', 'Waiting on you');
+  assert.equal(await rows.count(), 3);
   assert.equal(await selected.getAttribute('aria-current'), 'page');
   assert(await selected.evaluate((node) => document.activeElement === node));
   await shot(page, '06-decision');
   await page.evaluate(() => window.disconnectBoard());
   await page.getByText(/Reconnecting… Showing/).waitFor();
   workspace.updateIssue(issue.id, { state: 'done' });
-  await state('working');
+  await checkSurfaces('working', 'Working');
   assert(await selected.evaluate((node) => document.activeElement === node));
   await shot(page, '07-reconnected');
+  await page.setViewportSize({ width: 375, height: 812 });
+  await button(header, 'Show workspace panel').waitFor();
+  await header.locator('.extendo-chrome-reason').click();
+  const sheet = page.getByRole('dialog', { name: 'Workspace panel' });
+  const steer = sheet.getByLabel('Message Inspect parser');
+  await button(sheet, 'Interrupt').click();
+  await steer.fill('Keep the draft.');
+  await button(sheet, 'Send to worker').click();
+  const confirm = page.getByRole('dialog', { name: 'Interrupt the running turn' });
+  await confirm.waitFor();
+  await page.keyboard.press('Escape');
+  await confirm.waitFor({ state: 'detached' });
+  assert(await sheet.isVisible());
+  assert.equal(await steer.inputValue(), 'Keep the draft.');
+  await shot(page, '09-mobile-crew');
+  await page.keyboard.press('Escape');
+  await sheet.waitFor({ state: 'hidden' });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await button(header, 'Show workspace panel').click();
+  await page.getByRole('tab', { name: 'Overview' }).click();
   release.resolve();
-  await state('done');
+  await checkSurfaces('done', 'Done');
   await page.locator(`[data-thread-row="${worker.threadId}"][data-state="done"]`).waitFor();
   assert.equal(git('rev-parse', 'HEAD'), initial);
   await shot(page, '08-finished');
   await crew.archive(owner, worker.threadId);
-  await page.waitForFunction(() => document.querySelectorAll('[data-thread-row]').length === 1);
+  await page.locator(`[data-thread-row="${worker.threadId}"]`).waitFor({ state: 'detached' });
+  assert.equal(await rows.count(), 2);
   assert.equal(await selected.getAttribute('aria-current'), 'page');
   console.log('Real worktree, live insertion, issue, reconnect, no-change settlement and archive:', worker.threadId);
 } catch (error) {

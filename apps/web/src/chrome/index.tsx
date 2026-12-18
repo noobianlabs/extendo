@@ -117,7 +117,7 @@ function drawerFocusables(panel: HTMLElement) {
 }
 
 function onDrawerKeyDown(event: KeyboardEvent<HTMLElement>, close: () => void) {
-  if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+  if (event.defaultPrevented || event.nativeEvent.isComposing || document.querySelector('dialog[open]')) return;
   if (event.key === 'Escape') {
     event.preventDefault();
     event.stopPropagation();
@@ -442,50 +442,50 @@ function ThreadList({
                   </h3>
                 </li>,
                 ...rows.map((item) => {
-                      const title = threadName(item);
-                      const state = threadState(item);
-                      const date = formatThreadDate(item.createdAt, now);
-                      const summary = threadSummary(item);
-                      const since = elapsed(item.stateSince ?? item.updatedAt, now);
-                      const pr = item.pullRequest;
-                      const role = roleName(item);
-                      const details = [title, role, boardLabels[state], summary, since, item.branch, date?.full].filter(Boolean).join(' · ');
-                      return (
-                        <li key={item.id}>
-                          <button
-                            type="button"
-                            data-thread-row={item.id}
-                            data-state={state}
-                            aria-current={item.id === activeId ? 'page' : undefined}
-                            tabIndex={item.id === tabId ? 0 : -1}
-                            className="extendo-chrome-thread-row"
-                            title={details}
-                            aria-label={details}
-                            onFocus={() => setFocusedId(item.id)}
-                            onClick={() => onSelect(item.id)}
-                          >
-                            <span className={board.boardDot} data-state={state} aria-hidden="true" />
-                            <span className="extendo-chrome-thread-label">
-                              <span className="extendo-chrome-ellipsis extendo-chrome-thread-title">
-                                {role && <span className="extendo-chrome-role">{role} · </span>}<bdi>{title}</bdi>
-                              </span>
-                              <span className="extendo-chrome-thread-meta">
-                                <span>{summary ?? boardLabels[state]}</span>
-                                {since && <><span className="extendo-chrome-meta-dot">·</span><span>{since}</span></>}
-                                {!since && date && <><span className="extendo-chrome-meta-dot">·</span>
-                                  <time dateTime={item.createdAt} title={date.full}>{date.short}</time></>}
-                              </span>
-                            </span>
-                            {pr && <span className={board.rowPull} title={`#${pr.number} · ${pr.merged ? 'merged' : pr.checks}`}>
-                              {pr.merged ? <Merge size={11} aria-hidden="true" />
-                                : pr.checks === 'passing' ? <CircleCheck size={11} aria-hidden="true" />
-                                : pr.checks === 'failing' ? <CircleX size={11} aria-hidden="true" />
-                                : <Clock3 size={11} aria-hidden="true" />}
-                              #{pr.number}
-                            </span>}
-                          </button>
-                        </li>
-                      );
+                  const title = threadName(item);
+                  const state = threadState(item);
+                  const date = formatThreadDate(item.createdAt, now);
+                  const summary = threadSummary(item);
+                  const since = elapsed(item.stateSince ?? item.updatedAt, now);
+                  const pr = item.pullRequest;
+                  const role = roleName(item);
+                  const details = [title, role, boardLabels[state], summary, since, item.branch, date?.full].filter(Boolean).join(' · ');
+                  return (
+                    <li key={item.id}>
+                      <button
+                        type="button"
+                        data-thread-row={item.id}
+                        data-state={state}
+                        aria-current={item.id === activeId ? 'page' : undefined}
+                        tabIndex={item.id === tabId ? 0 : -1}
+                        className="extendo-chrome-thread-row"
+                        title={details}
+                        aria-label={details}
+                        onFocus={() => setFocusedId(item.id)}
+                        onClick={() => onSelect(item.id)}
+                      >
+                        <span className={board.boardDot} data-state={state} aria-hidden="true" />
+                        <span className="extendo-chrome-thread-label">
+                          <span className="extendo-chrome-ellipsis extendo-chrome-thread-title">
+                            {role && <span className="extendo-chrome-role">{role} · </span>}<bdi>{title}</bdi>
+                          </span>
+                          <span className="extendo-chrome-thread-meta">
+                            <span>{summary ?? boardLabels[state]}</span>
+                            {since && <><span className="extendo-chrome-meta-dot">·</span><span>{since}</span></>}
+                            {!since && date && <><span className="extendo-chrome-meta-dot">·</span>
+                              <time dateTime={item.createdAt} title={date.full}>{date.short}</time></>}
+                          </span>
+                        </span>
+                        {pr && <span className={board.rowPull} title={`#${pr.number} · ${pr.merged ? 'merged' : pr.checks}`}>
+                          {pr.merged ? <Merge size={11} aria-hidden="true" />
+                            : pr.checks === 'passing' ? <CircleCheck size={11} aria-hidden="true" />
+                            : pr.checks === 'failing' ? <CircleX size={11} aria-hidden="true" />
+                            : <Clock3 size={11} aria-hidden="true" />}
+                          #{pr.number}
+                        </span>}
+                      </button>
+                    </li>
+                  );
                 }),
               ];
             })}
@@ -533,7 +533,7 @@ export function Shell({
   const project = projects.find(item => item.id === (projectId ?? thread?.projectId));
   const signals = useMemo(() => boardSignals(threads.filter((row) => row.projectId === project?.id)), [threads, project?.id]);
   const previous = useRef<{ projectId?: string; signals: typeof signals } | undefined>(undefined);
-  const [announcement, setAnnouncement] = useState('');
+  const [announcement, setAnnouncement] = useState<{ key: number; text: string }>({ key: 0, text: '' });
   useEffect(() => {
     const before = previous.current?.projectId === project?.id ? previous.current?.signals : undefined;
     previous.current = loading ? undefined : { projectId: project?.id, signals };
@@ -542,7 +542,7 @@ export function Shell({
       ...Array.from(signals.decisions, ([id, text]) => !before.decisions.has(id) && `Waiting on you: ${text}`),
       ...Array.from(signals.settled, ([id, text]) => !before.settled.has(id) && text),
     ].filter(Boolean);
-    if (additions.length) setAnnouncement(additions.join('. '));
+    if (additions.length) setAnnouncement(({ key }) => ({ key: key + 1, text: additions.join('. ') }));
   }, [signals, loading, project?.id]);
   const waiting = signals.decisions.size;
   const count = waiting ? <span className="extendo-chrome-wait-count" aria-hidden="true">{waiting}</span> : null;
@@ -590,7 +590,7 @@ export function Shell({
       data-nav-open={navModal}
       data-right-open={rightOpen}
     >
-      <div role="status" className="extendo-chrome-sr-only">{announcement}</div>
+      <div role="status" className="extendo-chrome-sr-only"><span key={announcement.key}>{announcement.text}</span></div>
       {(navModal || railModal) && (
         <div className="extendo-chrome-scrim" aria-hidden="true"
           onClick={() => navModal ? closeNav() : onToggleRight()} />

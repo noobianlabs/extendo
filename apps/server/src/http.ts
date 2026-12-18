@@ -104,15 +104,16 @@ export function createHttpApp(runtime: Runtime, options: HttpOptions = {}): Hono
     }
     const settings = workspace.settings();
     const provider = input.provider ?? settings.provider;
+    let model;
     try {
-      const model = runtime.model(provider, input.model ?? (settings.provider === provider ? settings.model : undefined));
-      const created = workspace.createThread(sessions, project, {
-        ...model, role: input.role, branch, title: input.title ?? (captain ? 'New captain' : 'New thread'),
-      }, input.requestId);
-      return c.json(await runtime.viewer.get(created.sessionId), 201);
+      model = runtime.model(provider, input.model ?? (settings.provider === provider ? settings.model : undefined));
     } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : 'Could not create thread' }, 400);
+      return c.json({ error: error instanceof Error ? error.message : 'Check the provider and model in Settings.' }, 400);
     }
+    const created = workspace.createThread(sessions, project, {
+      ...model, role: input.role, branch, title: input.title ?? (captain ? 'New captain' : 'New thread'),
+    }, input.requestId);
+    return c.json(await runtime.viewer.get(created.sessionId), 201);
   });
   app.get('/api/sessions/:id', (c) => {
     const id = c.req.param('id');

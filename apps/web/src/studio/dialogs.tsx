@@ -382,6 +382,7 @@ function SettingsContent({ settings, providers, theme, onTheme, onSave, onProvid
               {'No key yet. Add one under API keys below'}
               {provider?.env ? <>{', or set '}<code>{provider.env}</code>{' and restart.'}</> : '.'}
             </> : provider.id === 'demo' ? 'Demo is simulated. It cannot edit or test this repository.'
+              : !provider.source ? 'Provided by a mounted plugin.'
               : provider.source === 'environment' ? 'Connected through a key in the server environment.'
                 : 'Configured with a key stored on this machine.'}
           </p>

@@ -1,5 +1,5 @@
 import { CircleAlert, FolderOpen, Terminal } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AgentStatus, ApprovalDecision, CreateThreadRequest, ExtensionState, LiveTool, Project, ProviderInfo, Settings, Thread } from '@extendo/contracts';
 import { api, ApiError, json } from './api';
 import { createExtension, loadExtensions, pluginToolOwners, removeExtension, saveExtension } from './extensions';
@@ -23,6 +23,10 @@ const suggestions = [
   'Propose a clearer empty search state',
   'Show how tool approvals work',
   'Say hello',
+];
+const captainSuggestions = [
+  'Delegate a small change to one worker. Ask it to run the project tests and report what changed.',
+  'Inspect this repository and propose a plan before making edits.',
 ];
 
 function message(error: unknown): string {
@@ -51,7 +55,7 @@ export function App() {
   const [activeProject, setActiveProject] = useState(() => lastSelection('project'));
   const [activeThread, setActiveThread] = useState(() => lastSelection(`thread-${activeProject}`));
   const [captain, setCaptain] = useState<{ title: string; requestId: string }>();
-  const focusBrief = useRef<string | undefined>(undefined);
+  const [focusBrief, setFocusBrief] = useState<string>();
   const [forcedProvider, setForcedProvider] = useState<Settings>();
   const [palette, setPalette] = useState(false);
   const [preferences, setPreferences] = useState(false);
@@ -87,6 +91,12 @@ export function App() {
   const onThreads = useCallback((projectId: string, snapshots: Thread[]) => {
     setData((current) => ({ ...current, threads: syncProject(current.threads, projectId, snapshots) }));
   }, []);
+  const onMutationThread = useCallback((snapshot: Thread) => {
+    setData((current) => {
+      if (current.threads.find(({ id }) => id === snapshot.id) !== thread) return current;
+      return { ...current, threads: putThread(current.threads, snapshot) };
+    });
+  }, [thread]);
   const { view, socket } = useSession(thread?.sessionId, setThreadStatus, onThread, Boolean(fixture), onThreads);
   const status = view.status ?? thread?.status ?? 'idle';
   const waitingSubagents = thread?.subagents?.filter(({ state }) => state === 'waiting-approval').length ?? 0;
@@ -95,6 +105,10 @@ export function App() {
   const usageLabel = selection.provider === 'demo' ? [tokenLabel, '$0.00'].filter(Boolean).join(' · ') : tokenLabel;
   const isLoading = !fixture && loading;
   const connected = Boolean(fixture) || (view.connected && !view.loading);
+  const [lastConnected, setLastConnected] = useState<string>();
+  useEffect(() => {
+    if (connected || view.loading) setLastConnected(connected ? thread?.sessionId : undefined);
+  }, [connected, view.loading, thread?.sessionId]);
   const landingRequest = view.approvals.find((request) => request.call.name === 'crew.land');
   const reviewProps = { connected, landingRequest };
   useEffect(() => {
@@ -107,10 +121,14 @@ export function App() {
     } catch {}
   }, [project?.id, thread?.id, fixture, loading]);
   useEffect(() => {
-    if (!thread || focusBrief.current !== thread.id || view.loading || captain) return;
-    focusBrief.current = undefined;
-    document.querySelector<HTMLTextAreaElement>('main textarea[aria-label="Message"]')?.focus();
-  }, [thread?.id, view.loading, captain]);
+    if (focusBrief && !captain) setFocusBrief(undefined);
+  }, [focusBrief, captain]);
+  useEffect(() => {
+    const overlay = window.matchMedia('(max-width: 1100px)');
+    const closeOnShrink = () => { if (overlay.matches) setInspector(false); };
+    overlay.addEventListener('change', closeOnShrink);
+    return () => overlay.removeEventListener('change', closeOnShrink);
+  }, []);
   const toggleInspector = useCallback(() => setInspector((open) => {
     setWorkshop((current) => ({ ...current, open: false }));
     return !open;
@@ -186,9 +204,14 @@ export function App() {
   const newCaptain = () => {
     if (fixture) return;
     if (!project) { setOpenProject(true); return; }
-    let title = '';
-    try { title = sessionStorage.getItem(`captain-title-${project.id}`) ?? ''; } catch {}
-    setCaptain({ title, requestId: crypto.randomUUID() });
+    let draft = { title: '', requestId: crypto.randomUUID() };
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(`captain-draft-${project.id}`) ?? 'null');
+      if (typeof saved?.title === 'string' && typeof saved.requestId === 'string') {
+        draft = { title: saved.title, requestId: saved.requestId };
+      }
+    } catch {}
+    setCaptain(draft);
   };
   const createCaptain = async (expectedBranch: string) => {
     if (!project || !captain) throw new Error('Open the project again before creating a captain.');
@@ -210,13 +233,13 @@ export function App() {
     }
     if (!created || created.role !== 'captain' || created.projectId !== project.id) throw new Error('Could not confirm this captain. Check the project board.');
     onThread(created);
-    focusBrief.current = created.id;
+    setFocusBrief(created.id);
     setActiveThread(created.id);
     setForcedProvider(undefined);
     setNotice(undefined);
     setPanelTab('Crew');
     setInspector(window.matchMedia('(min-width: 1101px)').matches);
-    try { sessionStorage.removeItem(`captain-title-${project.id}`); } catch {}
+    try { sessionStorage.removeItem(`captain-draft-${project.id}`); } catch {}
   };
   const createThread = async (worktree = false) => {
     if (fixture) return;
@@ -336,8 +359,20 @@ export function App() {
     setPanelTab(tab);
     setInspector(true);
   };
+  const showCrew = () => {
+    showPanel('Crew');
+    const input = landingRequest?.call.input;
+    const landingId = input && typeof input === 'object' && 'threadId' in input ? input.threadId : undefined;
+    const member = thread?.crew?.find((worker) => landingId ? worker.threadId === landingId : worker.state === thread.state);
+    const issue = thread?.issues?.find(({ state }) => state === 'needs-you');
+    requestAnimationFrame(() => {
+      const row = member ? document.querySelector(`[data-worker-id="${CSS.escape(member.threadId)}"]`)
+        : issue && document.querySelector(`[data-issue-id="${CSS.escape(issue.id)}"]`);
+      row?.scrollIntoView({ block: 'nearest' });
+    });
+  };
   const showReason = () => {
-    if (landingRequest) return showPanel('Crew');
+    if (landingRequest) return showCrew();
     if (view.approvals.length) {
       const card = document.querySelector<HTMLElement>('main [data-approval="true"]');
       card?.scrollIntoView({ block: 'center' });
@@ -345,7 +380,7 @@ export function App() {
       return;
     }
     if (waitingSubagents) return showPanel('Subagents');
-    if (thread?.role === 'captain') return showPanel('Crew');
+    if (thread?.role === 'captain') return showCrew();
     showPanel(thread?.subagents?.length ? 'Subagents' : 'Changes');
   };
 
@@ -362,11 +397,11 @@ export function App() {
       rail={<Inspector key={thread?.id} thread={thread} project={project} status={status} messages={messages} now={now}
         tab={panelTab} onTabChange={setPanelTab} onClose={toggleInspector} {...reviewProps}
         onSteer={steerSubagent} onStop={stopSubagent} onApproval={answerFor}
-        revision={view.revision} onThread={onThread} onDeleted={forgetThread} onOpenThread={selectThread} />}>
+        revision={view.revision} onThread={onMutationThread} onDeleted={forgetThread} onOpenThread={selectThread} />}>
       <div className="extendo-main" data-workshop={workshop.open ? 'open' : undefined}
         style={workshop.open ? { paddingInlineEnd: 'var(--workshop-inset)' } : undefined}>
         {notice && <div className="extendo-notice" role="alert"><CircleAlert size={14} aria-hidden="true" />{notice}<button type="button" onClick={() => setNotice(undefined)}>Dismiss</button></div>}
-        {thread && !connected && !view.loading && <div className="extendo-notice" role="status">Reconnecting… Showing the last known state.</div>}
+        {thread && !connected && lastConnected === thread.sessionId && <div className="extendo-notice" role="status">Reconnecting… Showing the last known state.</div>}
         {thread && <RunBar thread={thread} previewOpen={inspector && panelTab === 'Preview'}
           merging={merging} onMerge={() => { void mergePullRequest(); }} onTogglePreview={togglePreview} />}
         {thread || isLoading ? (
@@ -374,11 +409,12 @@ export function App() {
             loading={isLoading || (!fixture && view.loading)} error={view.error} providerLabel={providerLabel} connected={connected}
             needsProvider={Boolean(thread && !provider?.configured)} onSend={send} onCancel={cancelTurn} onApproval={answer}
             subagents={thread?.subagents ?? []} waitingSubagents={waitingSubagents}
-            onOpenReview={() => showPanel('Crew')} sessionId={thread?.sessionId}
+            onOpenReview={showCrew} sessionId={thread?.sessionId} focusComposer={Boolean(thread && !captain && focusBrief === thread.id)}
             onOpenSubagents={() => showPanel('Subagents')}
             onSubagentApproval={answerFor}
             onOpenSettings={() => setPreferences(true)} onOpenPalette={() => setPalette(true)}
-            onSelectDemo={() => setForcedProvider({ provider: 'demo', model: sampleProvider.model })} suggestions={suggestions}
+            onSelectDemo={() => setForcedProvider({ provider: 'demo', model: sampleProvider.model })}
+            suggestions={thread?.role === 'captain' ? captainSuggestions : suggestions}
             liveTools={liveTools} pluginTools={pluginTools} pluginCount={extensions.extensions.length}
             onOpenWorkshop={() => openWorkshop()} />
         ) : (
@@ -405,7 +441,7 @@ export function App() {
     {captain && project && !preferences && <CaptainDialog project={project} title={captain.title}
       onTitle={(title) => {
         setCaptain({ ...captain, title });
-        try { sessionStorage.setItem(`captain-title-${project.id}`, title); } catch {}
+        try { sessionStorage.setItem(`captain-draft-${project.id}`, JSON.stringify({ ...captain, title })); } catch {}
       }}
       provider={provider} model={selection.model ?? provider?.model}
       onSettings={() => setPreferences(true)} onCreate={createCaptain} onClose={() => setCaptain(undefined)} />}

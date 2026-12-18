@@ -28,6 +28,7 @@ function stateLabel(provider: ProviderInfo): { text: string; tone: 'local' | 'en
     return { text: provider.hint ? `Environment · ${provider.hint}` : 'Environment', tone: 'environment' };
   }
   if (!provider.configured) return { text: 'Not configured', tone: 'none' };
+  if (!provider.source) return { text: 'Mounted', tone: 'local' };
   return { text: `Ending ${provider.hint ?? '••••'}`, tone: 'stored' };
 }
 
@@ -155,7 +156,9 @@ function ProviderRow({ provider, open, disabled, onToggle, onProviders }: {
       {provider.problem && <p role="status" className={styles.error}><CircleAlert size={15} />{provider.problem}</p>}
       {provider.id === 'demo'
         ? <p className={styles.help}>Demo is scripted. It cannot edit files or run tests in your project.</p>
-        : <>
+        : !provider.fields && !provider.source && provider.configured
+          ? <p className={styles.help}>Provided by a mounted plugin. This panel does not store a key for it.</p>
+          : <>
           {fromEnvironment
             ? <p className={styles.help}>
               Set by <code>{provider.env}</code>{provider.hint ? <>{' '}(ending {provider.hint})</> : null} in the environment of the Extendo server. The environment wins over

@@ -69,11 +69,12 @@ describe('deriveThreadState', () => {
     const events = [
       event('turn/start', { turnId: 'one' }),
       event('subagent/spawned', { subagentId: 'x', parentTurnId: 'one' }),
-      event('subagent/approval', { subagentId: 'x', request: { requestId: 'new', call: { name: 'shell' } } }),
+      event('subagent/approval', { subagentId: 'x', request: { requestId: 'new', oneShot: true, cwd: '/work', call: { name: 'shell' } } }),
       event('subagent/approval-answered', { subagentId: 'x', requestId: 'old' }),
     ];
     const state = () => deriveThreadState({ events, pullRequest: pr({ checks: 'failing' }) }).state;
     expect(state()).toBe('waiting-approval');
+    expect(projectSubagents(events)[0]?.approval).toMatchObject({ requestId: 'new', oneShot: true, cwd: '/work' });
     events.push(event('subagent/report', { subagentId: 'x', outcome: 'failed' }),
       event('turn/end', { turnId: 'one', outcome: 'failed' }));
     expect(state()).toBe('failed');

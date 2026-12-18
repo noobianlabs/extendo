@@ -77,7 +77,11 @@ export function createProviderApp(runtime: Runtime, options: ProviderApiOptions 
     return parsed.data;
   }
 
-  app.get('/api/providers', (c) => c.json(providerConfig.list()));
+  app.get('/api/providers', (c) => {
+    const builtins = providerConfig.list();
+    const ids = new Set(builtins.map(({ id }) => id));
+    return c.json([...builtins, ...runtime.providers().filter(({ id }) => !ids.has(id))]);
+  });
 
   app.put('/api/providers/:id', async (c) => {
     const target = provider(c.req.param('id'));

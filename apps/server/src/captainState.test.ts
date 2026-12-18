@@ -101,6 +101,32 @@ it('keeps one decision per worker and all mixed counts even with an idle directo
   expect(sessions.lastSeq(captain.sessionId)).toBe(seq);
 });
 
+it('rechecks approvals and membership after delayed PR reads and notifies on out-of-log changes', async () => {
+  const { viewer, view, worker, captain, project, pending, workspace, read } = setup();
+  const changed = vi.fn();
+  const stop = workspace.onThreadChanged(changed);
+  const code = worker('Tests');
+  expect(changed).toHaveBeenCalledWith({ projectId: project.id, sessionId: code.sessionId });
+  pending.set(code.sessionId, [request(code.sessionId)]);
+  const delayed = Promise.withResolvers<undefined>();
+  read.mockReturnValueOnce(delayed.promise);
+  const projection = view();
+  pending.clear();
+  const issue = workspace.createIssue(project, { title: 'Target?', captainId: captain.id, state: 'needs-you' });
+  expect(changed).toHaveBeenLastCalledWith({ projectId: project.id, sessionId: captain.sessionId });
+  delayed.resolve(undefined);
+  expect(await projection).toMatchObject({ stateReason: '#1 · Target?', crew: [{ state: 'idle' }] });
+  workspace.updateIssue(issue.id, { state: 'done' });
+  const removing = viewer.get(code.sessionId);
+  workspace.deleteThread(code.id);
+  expect(await removing).toBeUndefined();
+  expect(changed).toHaveBeenLastCalledWith({ projectId: project.id, sessionId: code.sessionId });
+  stop();
+  changed.mockClear();
+  workspace.setThreadArchived(captain.id, true);
+  expect(changed).not.toHaveBeenCalled();
+});
+
 it('waits for settlement, distinguishes commit failure and clears only the incoming head that landed', async () => {
   const { view, captain, sessions, worker, viewer } = setup();
   const code = worker('Parser');

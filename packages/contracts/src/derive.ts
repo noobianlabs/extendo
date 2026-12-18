@@ -72,9 +72,9 @@ export function projectSubagents(events: readonly SessionEvent[]): Subagent[] {
       case 'subagent/approval': {
         const subagent = subagents.get(event.data.subagentId);
         if (!subagent) break;
-        const { requestId, call } = event.data.request;
+        const { requestId, call, oneShot, cwd } = event.data.request;
         subagent.state = 'waiting-approval';
-        subagent.approval = { requestId, call };
+        subagent.approval = { requestId, call, oneShot, cwd };
         break;
       }
       case 'subagent/approval-answered': {
@@ -139,7 +139,7 @@ export function noticeFor(event: SessionEvent): NoticeMessage | undefined {
     return {
       role: 'notice', id: `land-${event.seq}`, kind: 'crew-land', workerId,
       title: `Landed ${branch}`, target, commit, mode, at: event.ts,
-      content: `${head ? `${head} → ` : 'Into '}${target} as ${shortCommit}, ${mode === 'fast-forward' ? 'fast-forwarded' : 'merged with a merge commit'}.`,
+      content: `${head ? `${head} → ` : 'Into '}${target} as ${head ? commit : shortCommit}, ${mode === 'fast-forward' ? 'fast-forwarded' : 'merged with a merge commit'}.`,
     };
   }
   return undefined;
@@ -195,17 +195,20 @@ export function deriveThreadState({
     running.length && `${running.length} running`, queued.length && `${queued.length} queued`,
     failed.length && `${failed.length} failed`, finished.length && `${finished.length} finished`,
   ].filter(Boolean).join(' · ');
-  const result = (state: ThreadState, since?: string, reason?: string): ThreadStateResult => ({
-    state, since, reason: [reason, members.length > 1 || approvalCount + decisions.length > 1 ? counts : undefined].filter(Boolean).join(' · ') || undefined,
-  });
+  const result = (state: ThreadState, since?: string, reason?: string): ThreadStateResult => {
+    const includeCounts = approvalCount + decisions.length > 1
+      || members.some((member) => member.state !== 'idle' && (members.length > 1 || member.state !== state));
+    return { state, since, reason: [reason, includeCounts && counts].filter(Boolean).join(' · ') || undefined };
+  };
   const memberResult = (state: ThreadState, member: CrewMember, reason: string) =>
     result(state, member.stateSince, `${member.title} · ${reason}`);
   const request = approvals[0];
   if (request) return result('waiting-approval', events.findLast((event) =>
     event.type === 'tool/call' && event.data.call.id === request.call.id)?.ts, request.call.name);
-  if (children[0]) return result('waiting-approval', events.findLast((event) =>
-    event.type === 'subagent/approval' && event.data.subagentId === children[0]?.id)?.ts,
-  `${children[0].title} · ${children[0].approval?.call.name ?? 'approval needed'}`);
+  if (children[0]) {
+    const since = events.findLast((event) => event.type === 'subagent/approval' && event.data.subagentId === children[0]?.id)?.ts;
+    return result('waiting-approval', since, `${children[0].title} · ${children[0].approval?.call.name ?? 'approval needed'}`);
+  }
   if (waiting[0]) return memberResult('waiting-approval', waiting[0], waiting[0].approval?.call.name ?? waiting[0].stateReason ?? 'approval needed');
   if (decisions[0]) return result('waiting-approval', decisions[0].updatedAt, `#${decisions[0].number} · ${decisions[0].title}`);
   const start = events.findLast((event) => event.type === 'turn/start');
