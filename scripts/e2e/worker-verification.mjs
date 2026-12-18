@@ -267,6 +267,7 @@ setTimeout(() => {
   ]);
   assert.equal(blocked.find((event) => event.data.result.callId === 'unrelated').data.result.approval, 'not-approved');
   assert.equal(existsSync(join(awaiting.worktree, 'ran-sentinel.txt')), false);
+  await until(async () => (await workerSnapshot())?.latestSettledTurn?.turnId === turnId, 'direct turn settlement');
   const claim = await request(app, `/api/crew/${awaiting.threadId}/steer`, { text: 'Report without running a command.' });
   assert.equal(claim.delivered, 'turn');
   await until(async () => (await workerSnapshot())?.latestSettledTurn?.turnId === claim.turnId, 'claim-only turn settlement');
