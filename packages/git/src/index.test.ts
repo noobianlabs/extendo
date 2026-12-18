@@ -554,7 +554,38 @@ describe('comparing a branch with its base', () => {
     const path = await repository();
     const worker = await git.createWorktree(path, { title: 'Nothing yet' });
     const diff = await git.compare(path, { base: 'main', branch: worker.branch });
-    expect(diff).toEqual({ base: 'main', branch: worker.branch, mergeBase: (await run(path, ['rev-parse', 'main'])).trim(), commits: [], files: [], empty: true });
+    const head = (await run(path, ['rev-parse', 'main'])).trim();
+    expect(diff).toEqual({ base: 'main', branch: worker.branch, head, mergeBase: head, commits: [], files: [], empty: true });
+  });
+
+  it('pins the fork, log, counts and file sides when the worker ref moves after resolution', async () => {
+    const path = await repository();
+    const worker = await git.createWorktree(path, { title: 'Revision snapshot' });
+    await writeFile(join(worker.path, 'src/app.ts'), 'export const answer = 42;\nexport const extra = true;\n');
+    await git.commitAll(worker.path, 'Review A');
+    const a = (await run(path, ['rev-parse', worker.branch])).trim();
+    const exec = nodeExec();
+    let b: string | undefined;
+    const moving = new GitService({ exec: async (command, args, options) => {
+      const result = await exec(command, args, options);
+      if (!b && args[0] === 'rev-parse' && args.includes(`refs/heads/${worker.branch}`)) {
+        await writeFile(join(worker.path, 'src/app.ts'), 'export const answer = 43;\n');
+        await git.commitAll(worker.path, 'Unseen B');
+        b = (await run(path, ['rev-parse', worker.branch])).trim();
+      }
+      return result;
+    } });
+    const diff = await moving.compare(path, { base: 'main', branch: worker.branch });
+    expect(b).toBeTruthy();
+    expect(b).not.toBe(a);
+    expect(diff.head).toBe(a);
+    expect(diff.mergeBase).toBe(worker.baseCommit);
+    expect(diff.commits.map(({ sha, subject }) => [sha, subject])).toEqual([[a, 'Review A']]);
+    expect(diff.files).toMatchObject([{
+      path: 'src/app.ts', additions: 2, deletions: 1, before: 'export const answer = 41;\n',
+      after: 'export const answer = 42;\nexport const extra = true;\n',
+    }]);
+    expect((await git.compare(path, { base: 'main', branch: worker.branch, from: worker.baseCommit })).head).toBe(b);
   });
 
   it('names a missing branch rather than reporting an empty diff', async () => {
