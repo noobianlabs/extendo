@@ -321,8 +321,10 @@ export class Agent implements AgentRuntime {
         const ref: StepRef = { turnId, stepId };
         const messageId = randomUUID();
         const currentInput = index === 0 ? input : undefined;
-        for (const steered of this.takeSteers(sessionId)) {
-          add({ type: 'user/message', data: { turnId, messageId: randomUUID(), ...steered } });
+        if (index > 0) {
+          for (const steered of this.takeSteers(sessionId)) {
+            add({ type: 'user/message', data: { turnId, messageId: randomUUID(), ...steered } });
+          }
         }
         const tools = new Map(ctx.get<Registry<Tool>>('tools').list().map((tool) => [tool.name, tool]));
         const system = (await Promise.all(ctx.get<Registry<SystemSection>>('system').list().map((section) => section.text({ session, ...ref })))).filter((text) => text.trim());

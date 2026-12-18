@@ -252,6 +252,17 @@ describe('steering a running turn', () => {
 });
 
 describe('input provenance', () => {
+  it('does not put a steer ahead of the brief when it arrives before the first model step', async () => {
+    await provider([[text('Brief read'), done], [text('Steer read'), done]]);
+    const turn = agent.start(sessionId, 'Same text', { ...options, author: 'captain' });
+    expect(agent.steer(sessionId, 'Same text', 'person')).toBe(true);
+    await turn.done;
+    const inputs = store.snapshot(sessionId).messages.filter((message) => message.role === 'user');
+    expect(inputs.map(({ author }) => author)).toEqual(['captain', 'person']);
+    expect(seen[0]?.messages).toEqual([{ role: 'user', content: 'Same text' }]);
+    expect(seen[1]?.messages.map(({ role }) => role)).toEqual(['user', 'assistant', 'user']);
+  });
+
   it('keeps identical input distinct through start, steer, queue, and interrupt', async () => {
     const inFirstStep = gate();
     const releaseFirstStep = gate();
