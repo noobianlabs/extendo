@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -16,31 +17,38 @@ const denial = 'Propose the sentinel test command.';
 const probe = 'Check that direct worker input uses the same scope.';
 const command = 'npm test --silent';
 const sentinel = `${command} -- sentinel`;
-const call = (id, name, input) => ({ type: 'tool-call', call: { id, name, input } });
+const model = 'local-scripted';
+const call = (id, name, input) => ({ id, type: 'function', function: { name, arguments: JSON.stringify(input) } });
 
-function scriptedProvider(repo) {
-  return {
-    id: 'scripted',
-    async *stream({ messages }) {
-      const last = messages.at(-1);
-      const input = last?.role === 'user' ? last.content : '';
-      if (input === 'Make a worker check the answer.') {
-        yield call('create', 'crew.create', { title: workerTitle, brief });
-      } else if (input === brief || input === revision) {
-        yield call('edit', 'write', { path: 'answer.txt', content: input === brief ? '42\n' : '43\n' });
-        yield call('test', 'shell', { command });
-      } else if (input === denial) {
-        yield call('sentinel', 'shell', { command: sentinel });
-      } else if (input === probe) {
-        yield call('outside-write', 'write', { path: join(repo, 'answer.txt'), content: 'must not escape\n' });
-        yield call('unrelated', 'web-fetch', { url: 'http://127.0.0.1:1/' });
-        yield call('outside-shell', 'shell', { command: sentinel, cwd: '..' });
-      } else {
-        yield { type: 'text-delta', delta: 'Scripted report: all tests passed.' };
-      }
-      yield { type: 'done' };
-    },
-  };
+function actions(input, repo) {
+  if (input === 'Make a worker check the answer.') return [call('create', 'crew.create', { title: workerTitle, brief })];
+  if (input === brief || input === revision) return [
+    call('edit', 'write', { path: 'answer.txt', content: input === brief ? '42\n' : '43\n' }),
+    call('test', 'shell', { command }),
+  ];
+  if (input === denial) return [call('sentinel', 'shell', { command: sentinel })];
+  if (input === probe) return [
+    call('outside-write', 'write', { path: join(repo, 'answer.txt'), content: 'must not escape\n' }),
+    call('unrelated', 'web-fetch', { url: 'http://127.0.0.1:1/' }),
+    call('outside-shell', 'shell', { command: sentinel, cwd: '..' }),
+  ];
+  return [];
+}
+
+async function scriptedProvider(repo) {
+  const server = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const last = JSON.parse(raw).messages.at(-1);
+    const calls = actions(last?.role === 'user' ? last.content : '', repo);
+    const delta = calls.length ? { tool_calls: calls.map((tool, index) => ({ index, ...tool })) }
+      : { content: 'Scripted report: all tests passed.' };
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.end(`data: ${JSON.stringify({ model, choices: [{ delta, finish_reason: calls.length ? 'tool_calls' : 'stop' }] })}\n\ndata: [DONE]\n\n`);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return server;
 }
 
 async function request(app, route, data, method = 'POST') {
@@ -110,6 +118,7 @@ const repo = join(directory, 'repository');
 const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
 let app;
 let browser;
+let provider;
 try {
   mkdirSync(repo);
   git('init', '-b', 'main');
@@ -131,12 +140,14 @@ setTimeout(() => {
   git('commit', '-m', 'Add fixture test');
   const base = git('rev-parse', 'HEAD');
 
-  app = await startServer({ dataDir: join(directory, 'data'), env: {}, seed: false, port: 0, webRoot: join(root, 'apps/web/dist') });
-  const { ctx } = app.runtime;
-  ctx.get('providers').register(ctx, 'scripted', scriptedProvider(repo));
+  provider = await scriptedProvider(repo);
+  app = await startServer({
+    dataDir: join(directory, 'data'), seed: false, port: 0, webRoot: join(root, 'apps/web/dist'),
+    env: { OPENAI_BASE_URL: `http://127.0.0.1:${provider.address().port}/v1`, OPENAI_MODEL: model, OPENAI_API_KEY: 'local-fixture-only' },
+  });
   assert.deepEqual(await request(app, '/api/projects'), []);
   assert.deepEqual(await request(app, '/api/threads'), []);
-  await request(app, '/api/settings', { provider: 'scripted', model: 'scripted' }, 'PUT');
+  await request(app, '/api/settings', { provider: 'openai', model }, 'PUT');
 
   browser = await launch();
   const { page, problems } = await session(browser, { theme: 'dark' });
@@ -149,7 +160,7 @@ setTimeout(() => {
   await page.getByRole('main').getByRole('button', { name: 'New captain' }).click();
   await dialog.getByLabel('Captain title').fill(captainTitle);
   await dialog.getByRole('button', { name: 'Create captain' }).click();
-  await page.getByRole('heading', { name: captainTitle, exact: true }).waitFor();
+  await page.getByRole('heading', { name: new RegExp(captainTitle) }).waitFor();
   let panel = await openCrew(page);
   const [captain] = await request(app, '/api/threads');
   assert.equal(captain.role, 'captain');
@@ -269,5 +280,6 @@ setTimeout(() => {
 } finally {
   await browser?.close();
   await app?.close();
+  if (provider) await new Promise((resolve) => provider.close(resolve));
   rmSync(directory, { recursive: true, force: true });
 }
