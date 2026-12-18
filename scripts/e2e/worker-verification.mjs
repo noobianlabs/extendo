@@ -73,7 +73,7 @@ async function crew(page, app) {
   await page.goto(app.url);
   const captain = page.getByRole('button', { name: new RegExp(captainTitle) });
   if (!await captain.isVisible() && page.viewportSize().width <= 760) {
-    const toggle = page.getByRole('button', { name: /show navigation|show threads|open board/i });
+    const toggle = page.getByRole('button', { name: /open navigation|show navigation|show threads|open board/i });
     await toggle.click();
   }
   await captain.click();
