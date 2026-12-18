@@ -60,7 +60,7 @@ process.exitCode = fs.readFileSync('answer.txt', 'utf8') === '42\\n' ? 0 : 9;
           yield* script.shift() ?? [{ type: 'error', message: 'Unexpected model request' }];
         },
       });
-      ctx.on('tool/approval', (request) => approvals.push(request));
+      ctx.on('tool/approval', (request) => { approvals.push(request); });
     } },
   ]);
   sessions = loader.ctx.get('sessions');
