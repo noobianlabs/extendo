@@ -43,9 +43,9 @@ function scriptedProvider(repo) {
   };
 }
 
-async function request(app, route, data) {
+async function request(app, route, data, method = 'POST') {
   const response = await fetch(app.url + route, data === undefined ? undefined : {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+    method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
   });
   assert.ok(response.ok, `${route}: ${response.status} ${response.ok ? '' : await response.text()}`);
   return response.json();
@@ -136,14 +136,25 @@ setTimeout(() => {
   ctx.get('providers').register(ctx, 'scripted', scriptedProvider(repo));
   assert.deepEqual(await request(app, '/api/projects'), []);
   assert.deepEqual(await request(app, '/api/threads'), []);
-  const project = await request(app, '/api/projects', { path: repo });
-  const captain = await request(app, '/api/threads', { projectId: project.id, role: 'captain', title: captainTitle, provider: 'scripted' });
-  assert.equal(captain.role, 'captain');
-  assert.deepEqual(captain.crew, []);
+  await request(app, '/api/settings', { provider: 'scripted', model: 'scripted' }, 'PUT');
 
   browser = await launch();
   const { page, problems } = await session(browser, { theme: 'dark' });
-  let panel = await crew(page, app);
+  page.setDefaultTimeout(10_000);
+  await page.goto(app.url);
+  const dialog = page.getByRole('dialog');
+  await page.getByRole('main').getByRole('button', { name: 'Open folder' }).click();
+  await dialog.getByLabel('Local directory').fill(repo);
+  await dialog.getByRole('button', { name: 'Open project' }).click();
+  await page.getByRole('main').getByRole('button', { name: 'New captain' }).click();
+  await dialog.getByLabel('Captain title').fill(captainTitle);
+  await dialog.getByRole('button', { name: 'Create captain' }).click();
+  await page.getByRole('heading', { name: captainTitle, exact: true }).waitFor();
+  let panel = await openCrew(page);
+  const [captain] = await request(app, '/api/threads');
+  assert.equal(captain.role, 'captain');
+  assert.equal(captain.title, captainTitle);
+  assert.deepEqual(captain.crew, []);
   const composer = page.getByRole('textbox', { name: 'Message', exact: true });
   await composer.fill('Make a worker check the answer.');
   await composer.press('Enter');
