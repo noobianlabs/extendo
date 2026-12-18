@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { link, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Ctx, ToolCtx } from '@extendo/contracts';
@@ -52,6 +52,22 @@ describe('local workspace tools', () => {
     await expect(edit.execute({ path: 'src/notes.md', oldString: 'hello', newString: 'Bye' }, ctx)).rejects.toThrow('was not found');
   });
 
+  it('does not write through a symlink or a hard link to another checkout', async () => {
+    const other = await mkdtemp(join(tmpdir(), 'extendo-other-checkout-'));
+    try {
+      await writeFile(join(other, 'notes.md'), 'Keep this');
+      await symlink(other, join(cwd, 'another'));
+      await link(join(other, 'notes.md'), join(cwd, 'linked.txt'));
+      const args = { oldString: 'Keep this', newString: 'Overwrite' };
+      await expect(edit.execute({ ...args, path: 'linked.txt' }, ctx)).rejects.toThrow('without hard links');
+      await expect(write.execute({ content: args.newString, path: 'linked.txt' }, ctx)).rejects.toThrow('without hard links');
+      await expect(write.execute({ content: args.newString, path: 'another/notes.md' }, ctx)).rejects.toThrow('Symbolic links');
+      expect(await readFile(join(other, 'notes.md'), 'utf8')).toBe('Keep this');
+    } finally {
+      await rm(other, { recursive: true, force: true });
+    }
+  });
+
   it('globs relative paths without exposing dependency and credential entries', async () => {
     await mkdir(join(cwd, 'node_modules'));
     await writeFile(join(cwd, 'node_modules', 'private.md'), 'hidden');
@@ -68,12 +84,24 @@ describe('local workspace tools', () => {
   it('runs an approved shell capability in the workspace and bounds its time and output', async () => {
     expect(shell.needsApproval).toBe(true);
     expect(await shell.execute({ command: 'node -e "console.log(process.cwd())"', cwd: 'src' }, ctx))
-      .toMatchObject({ stdout: join(cwd, 'src') + '\n', exitCode: 0, truncated: false, timedOut: false });
+      .toMatchObject({ cwd: join(cwd, 'src'), timeoutMs: 30_000, stdout: join(cwd, 'src') + '\n', exitCode: 0, truncated: false, timedOut: false });
+    const command = 'node -e "console.error(\'not ok\'); process.exitCode = 7"';
+    expect(await shell.execute({ command }, ctx)).toEqual({
+      command, cwd, stdout: '', stderr: 'not ok\n', timeoutMs: 30_000, exitCode: 7, truncated: false, timedOut: false,
+    });
     const big = await shell.execute({ command: 'node -e "process.stdout.write(\'x\'.repeat(80000))"' }, ctx);
     expect(big.stdout.length).toBe(65_536);
     expect(big.truncated).toBe(true);
     const timed = await shell.execute({ command: 'node -e "setTimeout(()=>{}, 5000)"', timeoutMs: 70 }, ctx);
     expect(timed).toMatchObject({ timedOut: true, exitCode: null });
+  });
+
+  it('cancels a bounded shell run without returning a successful result', async () => {
+    const controller = new AbortController();
+    const run = shell.execute({ command: 'node -e "setTimeout(()=>{}, 5000)"' }, { ...ctx, signal: controller.signal });
+    const reason = new Error('Test cancelled');
+    controller.abort(reason);
+    await expect(run).rejects.toBe(reason);
   });
 
   it('requires web-fetch approval and rejects local or credential-bearing addresses before connecting', async () => {
