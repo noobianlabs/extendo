@@ -4,9 +4,9 @@ import {
   ChevronRight, Circle, CircleCheck, CircleDot, CircleX, FileCode2, FilePenLine,
   FileSearch, FlaskConical, PanelRight, SquareTerminal, Wrench, X,
 } from 'lucide-react';
-import type { AgentStatus, ApprovalDecision, JsonValue, Message, Project, Thread } from '@extendo/contracts';
+import type { AgentStatus, ApprovalDecision, ApprovalRequest, JsonValue, Message, Project, Thread } from '@extendo/contracts';
 import { SourceSurface } from '../git/Source';
-import { boardLabels } from '../console/board';
+import { boardLabels, elapsed, threadSummary } from '../console/board';
 import { humanizeTool } from '../chat/messages';
 import { PreviewPane } from '../console/preview';
 import { SubagentsPanel } from '../console/subagents';
@@ -251,7 +251,7 @@ function Terminal({ activity }: { activity: Activity[] }) {
 
 export function Inspector({
   thread, project, messages, status, now, tab: controlled, onTabChange, onClose, onSteer, onStop, onApproval,
-  revision, onThread, onDeleted, onOpenThread,
+  revision, onThread, onDeleted, onOpenThread, connected, landingRequest,
 }: {
   thread?: Thread;
   project?: Project;
@@ -270,6 +270,8 @@ export function Inspector({
   onDeleted: (threadId: string) => void;
   /** Opens another thread, so a captain's crew row can lead to the worker it names. */
   onOpenThread?: (threadId: string) => void;
+  connected?: boolean;
+  landingRequest?: ApprovalRequest;
 }) {
   const [ownTab, setTab] = useState<InspectorTab>('Overview');
   const tab = controlled ?? ownTab;
@@ -435,14 +437,18 @@ export function Inspector({
       aria-label={shown.includes(name) ? undefined : name}
       className={styles.panel} hidden={active !== name} tabIndex={0}>
       {active === name && (!thread && name !== 'Preview' ? <p className={styles.empty}>Open a thread to inspect its work.</p>
-        : name === 'Crew' ? <CrewPanel thread={thread} now={now} onThread={onThread} onOpenThread={onOpenThread} />
+        : name === 'Crew' ? <CrewPanel thread={thread} now={now} onThread={onThread} onOpenThread={onOpenThread}
+          connected={connected} landingRequest={landingRequest} onApproval={onApproval} />
         : name === 'Subagents' ? <SubagentsPanel thread={thread} now={now} onSteer={onSteer} onStop={onStop} onApproval={onApproval} />
         : name === 'Preview' ? <PreviewPane thread={thread} now={now} />
         : !thread ? <p className={styles.empty}>Open a thread to inspect its work.</p>
         : name === 'Overview' ? <>
           <div className={styles.sessionState}>
             <span className={board.boardDot} data-state={thread.state} aria-hidden="true" />
-            {thread.state ? boardLabels[thread.state] : statusLabel[status]}</div>
+            {thread.state ? boardLabels[thread.state] : statusLabel[status]}
+            {elapsed(thread.stateSince, now) && <span>{elapsed(thread.stateSince, now)}</span>}
+          </div>
+          {threadSummary(thread) && <p className={styles.empty}>{threadSummary(thread)}</p>}
           <Section title="Plan" meta={data.plan.length ? `${formatNumber.format(data.plan.filter((item) => item.state === 'done').length)} of ${formatNumber.format(data.plan.length)}` : undefined}>
             {data.plan.length ? <ol className={styles.plan}>
               {data.plan.map((item, index) => <li key={index}><StateIcon state={item.state} /><span dir="auto">{item.text}</span></li>)}

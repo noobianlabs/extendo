@@ -197,10 +197,17 @@ export class GitService {
    * its own worktree, so its branch carries the work without the worker having to stage it by hand.
    * Returns nothing when the checkout is already clean.
    */
-  async commitAll(cwd: string, message: string): Promise<CommitResult | undefined> {
+  async commitAll(cwd: string, message: string, expectedBranch?: string): Promise<CommitResult | undefined> {
     const { root, status } = await this.requireRepoRoot(cwd);
+    if (expectedBranch && status.branch !== expectedBranch) {
+      throw new GitError('unsafe', `The worktree is no longer on ${expectedBranch}; turn changes were left uncommitted`);
+    }
     if (!status.files.length) return undefined;
-    const added = await this.git(root, ['add', '-A']);
+    const blocked = status.files.find((file) => file.blocked);
+    if (blocked || status.truncatedFiles) {
+      throw new GitError('blocked', blocked ? `The worktree contains a protected path: ${blocked.path}` : 'Too many changed paths to check before committing');
+    }
+    const added = await this.git(root, ['--literal-pathspecs', 'add', '-A', '--', ...status.files.map(({ path }) => path)]);
     if (added.code !== 0) throw new GitError('failed', firstLine(added.stderr) || 'git could not stage the worktree');
     return this.commit(root, message);
   }

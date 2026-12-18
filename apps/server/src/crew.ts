@@ -2,26 +2,30 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import {
-  deriveThreadState, openTurn, steerInOpenTurn,
-  type AgentStatus, type BranchDiff, type Ctx, type Issue, type IssueComment, type IssueState, type Landed,
-  type PullRequest, type Registry, type SteerMode, type SteerPin, type Thread, type ThreadRole, type Tool,
-  type ToolCtx, type TurnOutcome,
+  deriveThreadState, fullObjectIdPattern, openTurn, steerInOpenTurn,
+  type AgentStatus, type BranchDiff, type CrewMember, type CrewTurnSettlement, type Ctx, type InputAuthor,
+  type Issue, type IssueComment, type IssueState, type Landed, type PullRequest, type Registry, type SteerMode,
+  type Thread, type Tool, type ToolCtx, type TurnOutcome,
 } from '@extendo/contracts';
 import type { AgentRuntime, SystemSection } from '@extendo/agent';
 import { projectMessages, type SessionStore } from '@extendo/session';
-import type { GitService } from '@extendo/git';
+import { GitError, type GitService } from '@extendo/git';
+import { crewDiffTool } from './crewDiffTool.js';
 import type { ThreadRow, WorkspaceState } from './state.js';
+import { verificationForTurn, workerTurnOptions, workerVerificationInstructions } from './workerVerification.js';
 
 export const DEFAULT_MAX_CREW = 4;
 export const MAX_WAIT_MS = 120_000;
+export const landingInput = z.object({
+  expectedHead: z.string().regex(fullObjectIdPattern, 'Provide the full reviewed commit ID'),
+  target: z.string().trim().min(1).max(240),
+});
 
 /** A worker's turn that ended, as the captain's log records it. */
-export interface CrewWake {
+export interface CrewWake extends CrewTurnSettlement {
   workerId: string;
   workerSessionId: string;
   title: string;
-  turnId: string;
-  outcome: TurnOutcome;
   report: string;
 }
 
@@ -72,6 +76,8 @@ function wakesIn(events: ReturnType<SessionStore['replay']>) {
  */
 export class CrewService {
   private readonly waiters = new Map<string, Set<Waiter>>();
+  private readonly settling = new Map<string, Promise<void>>();
+  private readonly landing = new Set<string>();
   private readonly maxCrew: number;
   private closed = false;
   private readonly ready: Promise<void>;
@@ -79,7 +85,19 @@ export class CrewService {
   constructor(private readonly options: CrewOptions) {
     this.maxCrew = options.maxCrew ?? DEFAULT_MAX_CREW;
     options.ctx.on('session/event', ({ sessionId, event }) => {
-      if (event.type === 'turn/end' && !this.closed) void this.afterTurn(sessionId, event);
+      if (event.type !== 'turn/end' || this.closed) return;
+      if (options.workspace.threadBySession(sessionId)?.role !== 'worker') {
+        void this.afterTurn(sessionId, event);
+        return;
+      }
+      const current = this.settling.get(sessionId);
+      const settled = Promise.resolve(current).then(() => this.afterTurn(sessionId, event));
+      this.settling.set(sessionId, settled);
+      void settled.then(() => {
+        if (this.settling.get(sessionId) !== settled) return;
+        this.settling.delete(sessionId);
+        if (!this.closed) options.ctx.emit('thread/changed', { sessionId });
+      });
     });
     this.ready = this.reconcile();
   }
@@ -128,14 +146,10 @@ export class CrewService {
       cwd: worktree.path, branch: worktree.branch, worktree: worktree.path, base: worktree.base, baseCommit: worktree.baseCommit,
     });
     this.options.sessions.move(row.sessionId, worktree.path);
-    const handle = this.options.agent.start(row.sessionId, input.brief, {
-      provider: row.provider,
-      model: row.model,
-      interactive: false,
-      approve: (call, context) => withinWorktree(call, context),
-    });
+    const worker = { ...row, cwd: worktree.path, worktree: worktree.path };
+    const handle = this.options.agent.start(row.sessionId, input.brief, workerTurnOptions(worker, 'captain'));
     void handle.done.catch((error) => this.options.ctx.logger.warn(`worker ${row.id} failed: ${error instanceof Error ? error.message : String(error)}`));
-    return this.summary(row);
+    return this.summary(worker);
   }
 
   async list(captain: ThreadRow): Promise<CrewMemberSummary[]> {
@@ -161,35 +175,27 @@ export class CrewService {
    * and starts a new one with the message. The mode is written to the worker's own log either way, so
    * "it was queued" and "its turn was interrupted" are different durable facts, not a UI hint.
    */
-  async message(captain: ThreadRow, workerId: string, text: string, mode: SteerMode = 'queue'): Promise<Record<string, unknown>> {
+  async message(captain: ThreadRow, workerId: string, text: string, mode: SteerMode = 'queue', author: InputAuthor = 'captain') {
     const worker = this.worker(captain, workerId);
+    if (worker.archived || this.landing.has(worker.id)) throw new GitError('unsafe', 'This worker is archived or landing');
+    if (this.settling.has(worker.sessionId)) throw new GitError('unsafe', 'This worker is still settling its last turn. Wait for the report.');
     const status = this.options.agent.status(worker.sessionId);
     const turnId = openTurn(this.options.sessions.replay(worker.sessionId));
     if (status === 'working' || status === 'waiting') {
       if (mode === 'interrupt') {
         this.options.sessions.append(worker.sessionId, { type: 'crew/steer', data: { workerId: worker.id, mode, text, turnId } });
-        const started = await this.options.agent.interrupt(worker.sessionId, text, {
-          provider: worker.provider,
-          model: worker.model,
-          interactive: false,
-          approve: (call, context) => withinWorktree(call, context),
-        });
+        const started = await this.options.agent.interrupt(worker.sessionId, text, workerTurnOptions(worker, author));
         void started.done.catch((error) => this.options.ctx.logger.warn(`worker ${worker.id} failed: ${error instanceof Error ? error.message : String(error)}`));
-        return { threadId: worker.id, delivered: 'interrupt', turnId };
+        return { threadId: worker.id, delivered: 'interrupt' as const, turnId: started.turnId };
       }
-      if (this.options.agent.steer(worker.sessionId, text)) {
+      if (this.options.agent.steer(worker.sessionId, text, author)) {
         this.options.sessions.append(worker.sessionId, { type: 'crew/steer', data: { workerId: worker.id, mode: 'queue', text, turnId } });
-        return { threadId: worker.id, delivered: 'queue', turnId };
+        return { threadId: worker.id, delivered: 'queue' as const, turnId };
       }
     }
-    const handle = this.options.agent.start(worker.sessionId, text, {
-      provider: worker.provider,
-      model: worker.model,
-      interactive: false,
-      approve: (call, context) => withinWorktree(call, context),
-    });
+    const handle = this.options.agent.start(worker.sessionId, text, workerTurnOptions(worker, author));
     void handle.done.catch((error) => this.options.ctx.logger.warn(`worker ${worker.id} failed: ${error instanceof Error ? error.message : String(error)}`));
-    return { threadId: worker.id, delivered: 'turn' };
+    return { threadId: worker.id, delivered: 'turn' as const, turnId: handle.turnId };
   }
 
   /** The worker's branch against the branch it was cut from: its commits and the merge diff. */
@@ -207,22 +213,42 @@ export class CrewService {
    * worktree stay afterwards, because landing work is not the same as discarding the place it was
    * written in.
    */
-  async integrate(captain: ThreadRow, workerId: string, target?: string): Promise<{ landed: Landed; worker: CrewMemberSummary }> {
+  async integrate(captain: ThreadRow, workerId: string, input: z.infer<typeof landingInput>, signal?: AbortSignal): Promise<{ landed: Landed; worker: CrewMemberSummary }> {
     const worker = this.worker(captain, workerId);
     if (!worker.branch) throw new Error(`${worker.title} has no branch to land`);
     const project = this.options.workspace.project(captain.projectId);
     if (!project) throw new Error('The captain has no project to land work in');
-    const onto = target?.trim() || workerBase(worker);
-    const result = await this.options.git.integrate(project.path, { target: onto, branch: worker.branch });
-    const landed: Landed = { target: result.target, commit: result.commit, shortCommit: result.shortCommit, mode: result.mode, at: new Date().toISOString() };
-    this.options.sessions.append(captain.sessionId, {
-      type: 'crew/land',
-      data: {
-        workerId: worker.id, branch: result.branch, target: result.target,
-        commit: result.commit, shortCommit: result.shortCommit, mode: result.mode,
-      },
-    });
-    return { landed, worker: await this.summary(worker) };
+    const guard = () => {
+      signal?.throwIfAborted();
+      const live = this.worker(captain, workerId);
+      const target = workerBase(live);
+      if (input.target !== target || live.branch !== worker.branch || live.worktree !== worker.worktree) {
+        throw new GitError('unsafe', `The landing context changed. Review ${live.title} for ${target} before landing.`, {
+          expectedTarget: input.target, actualTarget: target,
+        });
+      }
+      const status = this.options.agent.status(worker.sessionId);
+      if (live.archived || status === 'working' || status === 'waiting' || this.settling.has(worker.sessionId)) {
+        throw new GitError('unsafe', 'The worker is archived or has not settled. Review again after it finishes.');
+      }
+    };
+    guard();
+    if (this.landing.has(worker.id)) throw new GitError('unsafe', 'This worker already has a landing in progress');
+    this.landing.add(worker.id);
+    try {
+      const result = await this.options.git.integrate(project.path, { ...input, branch: worker.branch, guard });
+      const event = this.options.sessions.append(captain.sessionId, {
+        type: 'crew/land',
+        data: {
+          workerId: worker.id, branch: result.branch, target: result.target, head: result.head,
+          commit: result.commit, shortCommit: result.shortCommit, mode: result.mode,
+        },
+      });
+      const landed: Landed = { target: result.target, head: result.head, commit: result.commit, shortCommit: result.shortCommit, mode: result.mode, at: event.ts };
+      return { landed, worker: await this.summary(worker) };
+    } finally {
+      this.landing.delete(worker.id);
+    }
   }
 
 
@@ -230,6 +256,7 @@ export class CrewService {
     const worker = this.worker(captain, workerId);
     this.options.agent.cancel(worker.sessionId);
     this.options.workspace.setThreadArchived(worker.id, true);
+    this.options.ctx.emit('thread/changed', { sessionId: worker.sessionId });
     return { threadId: worker.id, archived: true };
   }
 
@@ -304,8 +331,10 @@ export class CrewService {
       : undefined;
     const openIssue = this.options.workspace.issues({ assigneeId: worker.id }).find((issue) => issue.state !== 'done' && issue.state !== 'canceled');
     const captain = worker.captainId ? this.options.workspace.thread(worker.captainId) : undefined;
-    const landed = captain ? landingsIn(this.options.sessions.replay(captain.sessionId), worker.id).at(-1) : undefined;
-    const status = this.options.agent.status(worker.sessionId);
+    const captainEvents = captain ? this.options.sessions.replay(captain.sessionId) : [];
+    const landed = landingsIn(captainEvents, worker.id).at(-1);
+    const wake = wakesIn(captainEvents).findLast((event) => event.data.workerId === worker.id);
+    const status = this.settling.has(worker.sessionId) ? 'working' : this.options.agent.status(worker.sessionId);
     return {
       threadId: worker.id,
       sessionId: worker.sessionId,
@@ -323,6 +352,9 @@ export class CrewService {
       issueId: openIssue?.id,
       archived: worker.archived,
       landed,
+      approval: this.options.agent.approvals(worker.sessionId)[0],
+      latestSettledTurn: wake?.data,
+      verification: wake?.data.verification,
       steer: status === 'working' || status === 'waiting' ? steerInOpenTurn(events) : undefined,
     };
   }
@@ -369,14 +401,30 @@ export class CrewService {
 
   private async workerTurnEnd(worker: ThreadRow, event: { type: 'turn/end'; data: { turnId: string; outcome: TurnOutcome }; ts: string; seq: number }): Promise<void> {
     const events = this.options.sessions.replay(worker.sessionId);
-    const report = reportOf(events);
-    this.options.workspace.setThreadReport(worker.sessionId, report, event.ts);
+    const report = reportOf(events.filter(({ data }) => 'turnId' in data && data.turnId === event.data.turnId));
+    const settlement: CrewTurnSettlement = {
+      turnId: event.data.turnId,
+      outcome: event.data.outcome,
+      commitResult: 'not-attempted',
+      verification: worker.worktree ? verificationForTurn(events, event.data.turnId, worker.worktree) : undefined,
+    };
     if (event.data.outcome === 'completed' && worker.worktree) {
-      await this.options.git.commitAll(worker.worktree, `crew: ${worker.title}`).catch((error) => {
-        this.options.ctx.logger.warn(`worker ${worker.id} could not commit its worktree: ${error instanceof Error ? error.message : String(error)}`);
-      });
+      try {
+        const commit = await this.options.git.commitAll(worker.worktree, `crew: ${worker.title}`, worker.branch);
+        settlement.commitResult = commit ? 'committed' : 'no-changes';
+        settlement.head = commit?.sha || undefined;
+      } catch (error) {
+        settlement.commitResult = 'failed';
+        settlement.commitError = error instanceof Error ? error.message : String(error);
+        this.options.ctx.logger.warn(`worker ${worker.id} could not commit its worktree: ${settlement.commitError}`);
+      }
+    }
+    if (worker.worktree && worker.branch && !settlement.head) {
+      const status = await Promise.resolve().then(() => this.options.git.status(worker.worktree!)).catch(() => undefined);
+      if (status?.branch === worker.branch) settlement.head = status?.head;
     }
     if (this.closed) return;
+    if (report) this.options.workspace.setThreadReport(worker.sessionId, report, event.ts);
     const captain = worker.captainId ? this.options.workspace.thread(worker.captainId) : undefined;
     if (!captain || captain.role !== 'captain') return;
     const captainEvents = this.options.sessions.replay(captain.sessionId);
@@ -388,8 +436,7 @@ export class CrewService {
           workerId: worker.id,
           workerSessionId: worker.sessionId,
           title: worker.title,
-          turnId: event.data.turnId,
-          outcome: event.data.outcome,
+          ...settlement,
           report: report ?? '',
         },
       });
@@ -414,6 +461,7 @@ export class CrewService {
       provider: captain.provider,
       model: captain.model,
       interactive: false,
+      author: 'system',
     });
     void handle.done.catch((error) => this.options.ctx.logger.warn(`captain ${captain.id} failed to wake: ${error instanceof Error ? error.message : String(error)}`));
   }
@@ -428,7 +476,7 @@ export class CrewService {
       const events = this.options.sessions.replay(worker.sessionId);
       const end = lastTurnEnd(events);
       if (!end || end.type !== 'turn/end') continue;
-      const report = reportOf(events);
+      const report = reportOf(events.filter(({ data }) => 'turnId' in data && data.turnId === end.data.turnId));
       if (report) this.options.workspace.setThreadReport(worker.sessionId, report, end.ts);
       const captain = worker.captainId ? this.options.workspace.thread(worker.captainId) : undefined;
       if (!captain || captain.role !== 'captain') continue;
@@ -444,6 +492,7 @@ export class CrewService {
             turnId: end.data.turnId,
             outcome: end.data.outcome,
             report: report ?? '',
+            verification: worker.worktree ? verificationForTurn(events, end.data.turnId, worker.worktree) : undefined,
           },
         });
       }
@@ -454,25 +503,7 @@ export class CrewService {
   }
 }
 
-export interface CrewMemberSummary {
-  threadId: string;
-  sessionId: string;
-  title: string;
-  role: ThreadRole;
-  status: AgentStatus;
-  state: Thread['state'];
-  branch?: string;
-  base?: string;
-  baseCommit?: string;
-  worktree?: string;
-  report?: string;
-  reportAt?: string;
-  pullRequest?: PullRequest;
-  issueId?: string;
-  archived?: boolean;
-  landed?: Landed;
-  steer?: SteerPin;
-}
+export type CrewMemberSummary = CrewMember & { state: Thread['state'] };
 
 /** The branch a worker's own branch was cut from. A worker without one cannot be reviewed or landed. */
 function workerBase(worker: ThreadRow): string {
@@ -484,22 +515,8 @@ function workerBase(worker: ThreadRow): string {
 function landingsIn(events: ReturnType<SessionStore['replay']>, workerId: string): Landed[] {
   return events.flatMap((event) => {
     if (event.type !== 'crew/land' || event.data.workerId !== workerId) return [];
-    const { target, commit, shortCommit, mode } = event.data;
-    return [{ target, commit, shortCommit, mode, at: event.ts }];
-  });
-}
-
-/** A worker's write is approved only when its path stays inside the worker's own worktree. */
-function withinWorktree(call: { name: string; input: unknown }, context: ToolCtx): boolean {
-  const write = new Set(['demo_write', 'demo_edit', 'write', 'edit', 'apply_patch', 'str_replace_editor']);
-  if (!write.has(call.name)) return false;
-  const input = call.input && typeof call.input === 'object' ? call.input as Record<string, unknown> : {};
-  const paths = [input.path, input.file, input.file_path].filter((value): value is string => typeof value === 'string');
-  if (!paths.length) return false;
-  const root = context.cwd.endsWith('/') ? context.cwd : `${context.cwd}/`;
-  return paths.every((path) => {
-    if (path.startsWith('/') || path.includes('..')) return false;
-    return `${root}${path}`.startsWith(root);
+    const { target, head, commit, shortCommit, mode } = event.data;
+    return [{ target, head, commit, shortCommit, mode, at: event.ts }];
   });
 }
 
@@ -512,7 +529,7 @@ export function crewTools(crew: CrewService): Tool[] {
     text: z.string().min(1).max(20_000),
     mode: z.enum(['queue', 'interrupt']).optional(),
   });
-  const landInput = z.object({ threadId: z.string().min(1).max(128), target: z.string().min(1).max(240).optional() });
+  const landInput = landingInput.extend({ threadId: z.string().min(1).max(128) });
   const waitInput = z.object({ threadIds: z.array(z.string().min(1).max(128)).min(1).max(20), timeoutMs: z.number().int().min(1).max(MAX_WAIT_MS).optional() });
   const archiveInput = z.object({ threadId: z.string().min(1).max(128) });
   const issueCreateInput = z.object({
@@ -573,29 +590,16 @@ export function crewTools(crew: CrewService): Tool[] {
         return crew.message(captain(ctx), value.threadId, value.text, value.mode ?? 'queue');
       },
     },
-    {
-      name: 'crew.diff',
-      description: 'Review a worker branch against the branch it was cut from: its commits, and each changed file with its status and line counts. No file contents, so read the file in the worktree when you need the lines.',
-      readOnly: true,
-      input: readInput,
-      async execute(input, ctx) {
-        const value = input as z.infer<typeof readInput>;
-        const diff = await crew.diff(captain(ctx), value.threadId);
-        return {
-          base: diff.base, branch: diff.branch, empty: diff.empty,
-          commits: diff.commits.map(({ shortSha, subject, author }) => ({ shortSha, subject, author })),
-          files: diff.files.map(({ path, status, additions, deletions, binary }) => ({ path, status, additions, deletions, binary })),
-        } as unknown as Record<string, unknown>;
-      },
-    },
+    crewDiffTool(crew),
     {
       name: 'crew.land',
-      description: 'Land a worker branch on the branch the crew was cut from. The merge is proven clean first: a conflict is refused with its paths and nothing moves. Fast-forwards when the target has not moved. The worker branch and its worktree stay afterwards.',
+      description: 'Propose landing a worker branch. Provide the full expectedHead and exact target from crew.diff. The person must review and allow that revision once. The branch and its worktree are kept.',
       readOnly: false,
+      approval: 'once',
       input: landInput,
       async execute(input, ctx) {
         const value = input as z.infer<typeof landInput>;
-        return crew.integrate(captain(ctx), value.threadId, value.target) as unknown as Record<string, unknown>;
+        return await crew.integrate(captain(ctx), value.threadId, value, ctx.signal) as unknown as Record<string, unknown>;
       },
     },
     {
@@ -665,12 +669,12 @@ export const captainInstructions = `You are a captain. You direct a crew of work
 - Use crew.wait to block until a worker finishes. Never poll crew.list in a loop.
 - Read a worker's report with crew.read. Review its branch with crew.diff before you land it; ask for the transcript only when the diff and the report are not enough.
 - Send a correction or a new brief with crew.message. A running worker takes mode "queue" at its next step, or "interrupt" to end its turn and start over with your message. Do not send a worker a message just to say you are waiting.
-- Land finished work with crew.land. It refuses a conflicting merge and leaves every branch where it was, so read the refusal and send the worker a correction instead of retrying.
+- Propose landing finished work with crew.land using the full head and target reported by crew.diff. The person must review that revision and allow it once. Read any refusal and address it instead of retrying.
 - File an issue when work outlives this turn or needs a person's decision. Move it through its states as the work moves.
 - When you report to the person, say what changed: what a worker shipped, what failed, and what needs them. One short paragraph, not a status table.
 - A worker completing wakes you once. If you already have its report, do not ask for it again.`;
 
-export const workerInstructions = `You are a worker on a captain's crew. You own one git worktree and one branch. Make the change in your worktree, verify it, and report what you actually did and what you could not verify. Your turn's final message is your report to the captain.`;
+export const workerInstructions = `You are a worker on a captain's crew. You own one git worktree and one branch. Make the change in your worktree, verify it, and report what you actually did and what you could not verify. Your turn's final message is your report to the captain.\n\n${workerVerificationInstructions}`;
 
 export function crewPlugin(options: { git: GitService; maxCrew?: number }) {
   return {
