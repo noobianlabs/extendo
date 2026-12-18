@@ -6,7 +6,7 @@ import { compareBranches } from './compare.js';
 import { readChange } from './diff.js';
 import { GitError, firstLine, type GitErrorCode } from './errors.js';
 import { missingBinary, nodeExec, type Exec } from './exec.js';
-import { integrateBranch } from './integrate.js';
+import { integrateBranch, type IntegrateInput } from './integrate.js';
 import { readStatus } from './status.js';
 import { addWorktree, listWorktrees, removeWorktree, worktreePath } from './worktrees.js';
 
@@ -119,7 +119,7 @@ export class GitService {
    * Lands one branch on another without force. A conflict is refused before anything moves, so a
    * refusal leaves the target at the commit it already had.
    */
-  async integrate(cwd: string, input: { target: string; branch: string; message?: string }): Promise<IntegrationResult> {
+  async integrate(cwd: string, input: IntegrateInput): Promise<IntegrationResult> {
     const { root } = await this.requireRepoRoot(cwd);
     return integrateBranch(this.exec, root, input);
   }

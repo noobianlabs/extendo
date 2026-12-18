@@ -34,10 +34,11 @@ export async function commitsIn(exec: Exec, root: string, range: string): Promis
  * done since, and not the branch's whole history against an old base.
  */
 export async function compareBranches(
-  exec: Exec,
+  execute: Exec,
   root: string,
   input: { base: string; branch: string; from?: string },
 ): Promise<BranchDiff> {
+  const exec: Exec = (cmd, args, options) => execute(cmd, args, { ...options, env: { GIT_NO_REPLACE_OBJECTS: '1' } });
   const base = input.base.trim();
   const branch = input.branch.trim();
   const [baseRef, branchRef] = await Promise.all([
