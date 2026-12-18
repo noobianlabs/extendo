@@ -829,6 +829,10 @@
   letter-spacing: var(--track-body);
 }
 
+@media (min-width: 761px) {
+  .crewTitle, .crewTitleText { line-height: 18px; }
+}
+
 .crewLandedMark {
   display: inline-flex;
   align-items: center;

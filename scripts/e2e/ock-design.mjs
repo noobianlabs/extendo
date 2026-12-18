@@ -73,7 +73,10 @@ function measure({ palette, focus }) {
       check('focus', style.outlineColor, background(parseFloat(style.outlineOffset) < 0 ? node : node.parentElement), 3, node.className);
     }
   }
-  const surface = document.querySelector('dialog[open], [aria-modal="true"]') ?? document.body;
+  const surface = document.querySelector('dialog[open]') ?? document.querySelector('[aria-modal="true"]') ?? document.body;
+  if (innerWidth <= 480 && surface.matches('[aria-modal="true"]') && surface.getBoundingClientRect().width !== innerWidth) {
+    failures.push(`Narrow sheet: ${surface.className}`);
+  }
   const touch = matchMedia('(pointer: coarse)').matches;
   for (const el of surface.querySelectorAll('*')) {
     const rect = el.getBoundingClientRect();
@@ -86,6 +89,7 @@ function measure({ palette, focus }) {
       if (!el.matches(':disabled, [aria-disabled="true"]') && style.borderLeftStyle === 'solid'
         && style.borderLeftColor !== 'rgba(0, 0, 0, 0)') {
         check('boundary', style.borderLeftColor, background(el.parentElement), 3, name);
+        check('inner edge', style.borderLeftColor, background(el), 3, name);
       }
     }
     if (el.matches('svg.lucide')) check('icon', style.color, background(el), 3, name);
@@ -174,6 +178,8 @@ async function walk(browser, theme, width) {
     await page.reload();
     if (phone) await button('Open navigation').click();
     const row = page.locator('[data-thread-row]').filter({ hasText: title });
+    await row.waitFor();
+    assert.equal(await row.locator('.extendo-chrome-thread-title').evaluate((el) => getComputedStyle(el).lineHeight), phone ? '22px' : '18px');
     await row.focus();
     await row.press('Enter');
     await page.locator('.extendo-chrome-context h1').filter({ hasText: title }).waitFor();
@@ -219,7 +225,7 @@ if (import.meta.main) {
   const browser = await launch();
   try {
     for (const theme of ['light', 'dark']) {
-      for (const width of [1440, 1100, 760, 375]) await walk(browser, theme, width);
+      for (const width of [1440, 1100, 760, 390, 375]) await walk(browser, theme, width);
     }
   } finally {
     await browser.close();
