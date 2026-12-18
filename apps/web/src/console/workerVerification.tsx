@@ -29,7 +29,7 @@ function TestApproval({ approval, title, connected, onApproval }: {
   }
 
   return <section aria-label={`Test approval for ${title}`} className={styles.approval}
-    aria-busy={state === 'answering'} data-state={state}>
+    aria-busy={state === 'answering'} data-state={state} data-approval-request={approval.requestId}>
     <p className={styles.approvalAsk}><bdi>{title}</bdi> proposes a test command</p>
     <pre className={styles.approvalAsk} dir="ltr" data-verification-command><code>{input.command}</code></pre>
     <p className={styles.approvalAsk}>Working directory: <code><bdi dir="ltr">{approval.cwd}</bdi></code></p>
@@ -53,6 +53,7 @@ const labels: Record<VerificationEvidence['status'], string> = {
   cancelled: 'Test command cancelled',
   denied: 'Test command denied',
   expired: 'Test approval expired',
+  unknown: 'Test command interrupted · outcome unknown',
   'not-run': 'Test command not run',
 };
 

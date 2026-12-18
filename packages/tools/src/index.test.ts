@@ -2,7 +2,7 @@ import { link, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Ctx, ToolCtx } from '@extendo/contracts';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { builtInTools } from './index.js';
 
 const [read, write, edit, glob, grep, shell, fetch] = builtInTools;
@@ -98,10 +98,16 @@ describe('local workspace tools', () => {
 
   it('cancels a bounded shell run without returning a successful result', async () => {
     const controller = new AbortController();
-    const run = shell.execute({ command: 'node -e "setTimeout(()=>{}, 5000)"' }, { ...ctx, signal: controller.signal });
+    const command = 'node -e "require(\'node:fs\').writeFileSync(\'started.txt\', \'started\'); setTimeout(()=>{}, 10000)"';
+    const run = shell.execute({ command }, { ...ctx, signal: controller.signal });
     const reason = new Error('Test cancelled');
-    controller.abort(reason);
-    await expect(run).rejects.toBe(reason);
+    const rejected = expect(run).rejects.toBe(reason);
+    try {
+      await vi.waitFor(async () => expect(await readFile(join(cwd, 'started.txt'), 'utf8')).toBe('started'));
+    } finally {
+      controller.abort(reason);
+      await rejected;
+    }
   });
 
   it('requires web-fetch approval and rejects local or credential-bearing addresses before connecting', async () => {

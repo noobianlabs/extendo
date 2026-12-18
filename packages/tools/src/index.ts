@@ -10,7 +10,7 @@ export { defaultShellTimeoutMs, type ShellResult } from './shell.js';
 const path = z.string().min(1).max(2048);
 const text = z.string().max(65_536);
 const workspaceGlob = z.string().min(1).max(512);
-export const workspaceShellInput = z.strictObject({ command: z.string().min(1).max(8192), cwd: path.optional(), timeoutMs: z.number().int().min(50).max(120_000).optional() });
+export const workspaceShellInput = z.strictObject({ command: z.string().min(1).max(8192), cwd: path.optional(), timeoutMs: z.number().int().min(50).max(120_000).default(defaultShellTimeoutMs) });
 
 async function writeTarget(cwd: string, path: string, allowMissing = false): Promise<string> {
   const file = await workingPath(cwd, path, allowMissing);

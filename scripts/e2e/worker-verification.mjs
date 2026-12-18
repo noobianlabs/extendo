@@ -1,0 +1,257 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { startServer } from '../../apps/server/dist/index.js';
+import { launch, root, session, shot } from './app.mjs';
+
+const captainTitle = 'Verification captain';
+const workerTitle = 'Verify the answer';
+const brief = 'Change the answer to 42 and run the repo test command.';
+const revision = 'Set the answer to 43 and run the test again.';
+const denial = 'Propose the sentinel test command.';
+const probe = 'Check that direct worker input uses the same scope.';
+const command = 'npm test --silent';
+const sentinel = `${command} -- sentinel`;
+const call = (id, name, input) => ({ type: 'tool-call', call: { id, name, input } });
+
+function scriptedProvider(repo) {
+  return {
+    id: 'scripted',
+    async *stream({ messages }) {
+      const last = messages.at(-1);
+      const input = last?.role === 'user' ? last.content : '';
+      if (input === 'Make a worker check the answer.') {
+        yield call('create', 'crew.create', { title: workerTitle, brief });
+      } else if (input === brief || input === revision) {
+        yield call('edit', 'write', { path: 'answer.txt', content: input === brief ? '42\n' : '43\n' });
+        yield call('test', 'shell', { command });
+      } else if (input === denial) {
+        yield call('sentinel', 'shell', { command: sentinel });
+      } else if (input === probe) {
+        yield call('outside-write', 'write', { path: join(repo, 'answer.txt'), content: 'must not escape\n' });
+        yield call('unrelated', 'web-fetch', { url: 'http://127.0.0.1:1/' });
+        yield call('outside-shell', 'shell', { command: sentinel, cwd: '..' });
+      } else {
+        yield { type: 'text-delta', delta: 'Scripted report: all tests passed.' };
+      }
+      yield { type: 'done' };
+    },
+  };
+}
+
+async function request(app, route, data) {
+  const response = await fetch(app.url + route, data === undefined ? undefined : {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+  });
+  assert.ok(response.ok, `${route}: ${response.status} ${response.ok ? '' : await response.text()}`);
+  return response.json();
+}
+
+async function until(read, describe) {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    const value = await read();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error(`Timed out: ${describe}`);
+    await delay(50);
+  }
+}
+
+async function crew(page, app) {
+  await page.goto(app.url);
+  const captain = page.getByRole('button', { name: new RegExp(captainTitle) });
+  if (!await captain.isVisible() && page.viewportSize().width <= 760) {
+    const toggle = page.getByRole('button', { name: /show navigation|show threads|open board/i });
+    await toggle.click();
+  }
+  await captain.click();
+  return openCrew(page);
+}
+
+async function openCrew(page) {
+  const tab = page.getByRole('tab', { name: 'Crew' });
+  if (!await tab.isVisible()) await page.getByRole('button', { name: /show (workspace panel|inspector)/i }).click();
+  await tab.click();
+  return page.getByRole('tabpanel', { name: 'Crew' });
+}
+
+async function assertRendered(row, label, output) {
+  const headline = row.getByText(label, { exact: true });
+  await headline.click();
+  const details = headline.locator('..');
+  assert.equal(await details.locator('[data-verification-command]').textContent(), output.command);
+  assert.equal(await details.getByText('Working directory:').locator('code').textContent(), output.cwd);
+  assert.equal(await details.getByText('Exit code:').locator('code').textContent(), String(output.exitCode));
+  for (const stream of ['stdout', 'stderr']) {
+    await details.getByText(stream, { exact: true }).click();
+    assert.equal(await details.locator(`[data-verification-output="${stream}"]`).textContent(), output[stream]);
+  }
+}
+
+async function rpc(app, method, params) {
+  const socket = new WebSocket(app.url.replace(/^http:/, 'ws:') + '/ws');
+  try {
+    await once(socket, 'open', { signal: AbortSignal.timeout(5_000) });
+    const reply = once(socket, 'message', { signal: AbortSignal.timeout(5_000) });
+    socket.send(JSON.stringify({ id: 'probe', method, params }));
+    const [frame] = await reply;
+    return JSON.parse(frame.data);
+  } finally {
+    socket.close();
+  }
+}
+
+const directory = realpathSync(mkdtempSync(join(tmpdir(), 'extendo-verification-e2e-')));
+const repo = join(directory, 'repository');
+const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+let app;
+let browser;
+try {
+  mkdirSync(repo);
+  git('init', '-b', 'main');
+  git('config', 'user.name', 'Extendo Test');
+  git('config', 'user.email', 'test@extendo.local');
+  writeFileSync(join(repo, 'answer.txt'), '41\n');
+  writeFileSync(join(repo, 'package.json'), '{"scripts":{"test":"node verify.cjs"}}\n');
+  writeFileSync(join(repo, 'verify.cjs'), `
+const fs = require('node:fs');
+const answer = fs.readFileSync('answer.txt', 'utf8').trim();
+if (process.argv.includes('sentinel')) fs.writeFileSync('ran-sentinel.txt', 'this command was executed');
+setTimeout(() => {
+  console.log('fixture stdout: answer=' + answer);
+  console.error('fixture stderr');
+  process.exitCode = answer === '42' ? 0 : 9;
+}, 1000);
+`);
+  git('add', '.');
+  git('commit', '-m', 'Add fixture test');
+  const base = git('rev-parse', 'HEAD');
+
+  app = await startServer({ dataDir: join(directory, 'data'), env: {}, seed: false, port: 0, webRoot: join(root, 'apps/web/dist') });
+  const { ctx } = app.runtime;
+  ctx.get('providers').register(ctx, 'scripted', scriptedProvider(repo));
+  assert.deepEqual(await request(app, '/api/projects'), []);
+  assert.deepEqual(await request(app, '/api/threads'), []);
+  const project = await request(app, '/api/projects', { path: repo });
+  const captain = await request(app, '/api/threads', { projectId: project.id, role: 'captain', title: captainTitle, provider: 'scripted' });
+  assert.equal(captain.role, 'captain');
+  assert.deepEqual(captain.crew, []);
+
+  browser = await launch();
+  const { page, problems } = await session(browser, { theme: 'dark' });
+  let panel = await crew(page, app);
+  const composer = page.getByRole('textbox', { name: 'Message', exact: true });
+  await composer.fill('Make a worker check the answer.');
+  await composer.press('Enter');
+  await page.getByRole('button', { name: /^(Allow|Allow once)$/ }).click();
+
+  const workerSnapshot = async () => (await request(app, '/api/threads')).find((thread) => thread.id === captain.id)?.crew?.[0];
+  const awaiting = await until(async () => { const member = await workerSnapshot(); return member?.approval ? member : null; }, 'pending worker test approval');
+  const row = () => panel.getByRole('listitem').filter({ hasText: workerTitle }).first();
+  const card = row().getByRole('region', { name: `Test approval for ${workerTitle}` });
+  await card.waitFor();
+  assert.equal(await card.locator('[data-verification-command]').textContent(), command);
+  assert.equal(await card.getByText('Working directory:').locator('code').textContent(), awaiting.worktree);
+  assert.equal(await card.getByRole('button', { name: /always/i }).count(), 0);
+  assert.ok(!await page.getByRole('heading', { name: workerTitle, exact: true }).isVisible());
+  await shot(page, 'worker-verification-01-pending');
+  await card.getByRole('button', { name: 'Allow once' }).click();
+  await row().getByText('Running tests…', { exact: true }).waitFor();
+  await shot(page, 'worker-verification-02-running');
+
+  const evidence = async (status) => until(async () => {
+    const member = await workerSnapshot();
+    const observed = member?.latestSettledTurn?.verification?.find((run) => run.status === status);
+    if (!observed) return null;
+    const { events } = await request(app, `/api/sessions/${member.sessionId}/events`);
+    const tool = events.find((event) => event.type === 'tool/result' && event.data.turnId === observed.turnId && event.data.result.callId === observed.callId);
+    assert.ok(tool);
+    if (observed.exitCode !== undefined) {
+      for (const key of ['command', 'cwd', 'stdout', 'stderr', 'exitCode', 'timeoutMs', 'truncated']) {
+        assert.equal(observed[key], tool.data.result.output[key], `durable result ${key}`);
+      }
+    }
+    return observed;
+  }, `durable ${status} evidence`);
+
+  const passed = await evidence('passed');
+  assert.equal(passed.command, command);
+  assert.equal(passed.cwd, awaiting.worktree);
+  assert.equal(passed.exitCode, 0);
+  assert.equal(passed.stdout, 'fixture stdout: answer=42\n');
+  assert.equal(passed.stderr, 'fixture stderr\n');
+  assert.equal(readFileSync(join(passed.cwd, 'answer.txt'), 'utf8'), '42\n');
+  panel = await crew(page, app);
+  await assertRendered(row(), 'Command exited 0', passed);
+  await shot(page, 'worker-verification-03-reloaded-pass');
+
+  for (const [text, decision, status] of [[revision, 'Allow once', 'failed'], [denial, 'Deny', 'denied']]) {
+    await request(app, `/api/crew/${awaiting.threadId}/steer`, { text });
+    await row().getByRole('region', { name: `Test approval for ${workerTitle}` }).getByRole('button', { name: decision }).click();
+    const run = await evidence(status);
+    panel = await crew(page, app);
+    if (status === 'failed') {
+      assert.equal(run.exitCode, 9);
+      assert.equal(run.stdout, 'fixture stdout: answer=43\n');
+      await assertRendered(row(), 'Command failed', run);
+      await shot(page, 'worker-verification-04-reloaded-failure');
+    } else {
+      assert.equal(run.command, sentinel);
+      assert.equal(run.exitCode, undefined);
+      await row().getByText('Test command denied', { exact: true }).waitFor();
+      await shot(page, 'worker-verification-05-reloaded-denial');
+    }
+  }
+
+  const phone = await session(browser, { width: 375, height: 812, theme: 'light' });
+  const phonePanel = await crew(phone.page, app);
+  await phonePanel.getByText('Test command denied', { exact: true }).waitFor();
+  assert.equal(await phone.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await shot(phone.page, 'worker-verification-06-phone-light-denied');
+  assert.deepEqual(phone.problems, []);
+  await phone.context.close();
+
+  const waiting = async (except) => until(async () => {
+    const current = (await workerSnapshot())?.approval;
+    return current && current.requestId !== except ? current : null;
+  }, 'worker shell approval');
+  await request(app, `/api/crew/${awaiting.threadId}/steer`, { text: denial });
+  const prior = await waiting();
+  const interrupt = await request(app, `/api/crew/${awaiting.threadId}/steer`, { text: denial, mode: 'interrupt' });
+  assert.equal(interrupt.delivered, 'interrupt');
+  const replacement = await waiting(prior.requestId);
+  assert.notEqual(replacement.turnId, prior.turnId);
+  const late = await rpc(app, 'answer-approval', { sessionId: awaiting.sessionId, requestId: prior.requestId, decision: 'allow' });
+  assert.deepEqual(late.result, { accepted: false });
+  await row().locator(`[data-approval-request="${replacement.requestId}"]`).getByRole('button', { name: 'Deny' }).click();
+  await until(async () => (await workerSnapshot())?.latestSettledTurn?.turnId === replacement.turnId, 'replacement turn settlement');
+
+  const direct = await rpc(app, 'send-message', { sessionId: awaiting.sessionId, content: probe, provider: 'demo', model: 'demo' });
+  assert.equal(direct.error, undefined);
+  assert.equal(direct.result.mode, 'started');
+  const turnId = direct.result.turnId;
+  assert.equal(typeof turnId, 'string');
+  const events = await until(async () => {
+    const snapshot = await request(app, `/api/sessions/${awaiting.sessionId}/events`);
+    return snapshot.events.some((event) => event.type === 'turn/end' && event.data.turnId === turnId) ? snapshot.events : null;
+  }, 'direct worker turn ending without unrelated approvals');
+  const blocked = events.filter((event) => event.type === 'tool/result' && event.data.turnId === turnId);
+  assert.deepEqual(blocked.map((event) => [event.data.result.callId, event.data.result.isError]), [
+    ['outside-write', true], ['unrelated', true], ['outside-shell', true],
+  ]);
+  assert.equal(blocked.find((event) => event.data.result.callId === 'unrelated').data.result.approval, 'not-approved');
+  assert.equal(existsSync(join(awaiting.worktree, 'ran-sentinel.txt')), false);
+  assert.equal(readFileSync(join(repo, 'answer.txt'), 'utf8'), '41\n');
+  assert.equal(git('rev-parse', 'HEAD'), base);
+  assert.equal(git('status', '--porcelain'), '');
+  assert.deepEqual(problems, []);
+  console.log('Verified real edit and test, scoped direct input, pass/failure/denial after Crew reload, and untouched project checkout.');
+} finally {
+  await browser?.close();
+  await app?.close();
+  rmSync(directory, { recursive: true, force: true });
+}

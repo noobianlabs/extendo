@@ -15,7 +15,7 @@ function testProposal(call: ToolCall) {
   const args = workspaceShellInput.safeParse(call.input);
   if (!args.success) return undefined;
   const { command, cwd, timeoutMs = defaultShellTimeoutMs } = args.data;
-  if (!command.trim() || /[\x00-\x1f\x7f]/.test(command) || (cwd !== undefined && cwd !== '.')) return undefined;
+  if (!command.trim() || /[\x00-\x1f\x7f\u2028\u2029]|\p{Bidi_Control}/u.test(command) || (cwd !== undefined && cwd !== '.')) return undefined;
   return { command, timeoutMs };
 }
 
@@ -84,6 +84,7 @@ export function verificationForTurn(events: readonly SessionEvent[], turnId: str
       cwd: typeof args.cwd === 'string' && args.cwd !== '.' ? args.cwd : worktree,
       timeoutMs: proposal?.timeoutMs,
       status: result.approval === 'denied' ? 'denied' : result.approval === 'expired' ? 'expired'
+        : result.isError && result.output === 'Execution interrupted; outcome unknown' ? 'unknown'
         : !result.approval && result.isError && cancelledSteps.has(stepId) && result.output === 'Turn cancelled'
           ? 'cancelled' : 'not-run',
     };
