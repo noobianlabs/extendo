@@ -129,11 +129,17 @@ export async function integrateBranch(exec: Exec, root: string, input: Integrate
     commit = created.stdout.trim();
   }
 
+  await assertReviewedTip();
   const actualTarget = await tip(exec, root, targetRef);
   if (actualTarget !== previous || await checkoutOf(exec, root, target) !== checkout) {
     throw new GitError('unsafe', `${target} changed during integration. Re-read the branch before landing.`, { expectedTargetHead: previous, actualTargetHead: actualTarget });
   }
-  await assertReviewedTip();
+  if (checkout) {
+    const symbolic = await git(exec, checkout, ['symbolic-ref', '--quiet', 'HEAD']);
+    if (symbolic.code !== 0 || symbolic.stdout.trim() !== targetRef) {
+      throw new GitError('unsafe', `${checkout} is no longer on ${target}. Re-read the branch before landing.`, { checkout, target });
+    }
+  }
   input.guard?.();
   const moved = checkout
     ? await git(exec, checkout, ['merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', commit], 120_000)

@@ -228,10 +228,21 @@ async function run() {
     await shot(dark.page, '02-empty-branch-1440-dark');
 
     // 2. Landing the changelog, then the copy, which now needs a real merge commit.
+    let changelogPosts = 0;
+    await dark.page.route(`**/api/crew/${workerFor(CHANGELOG).threadId}/integrate`, async (route) => {
+      changelogPosts++;
+      const result = await route.fetch();
+      if (!result.ok()) return route.fulfill({ response: result });
+      await route.fulfill({ status: 502, contentType: 'application/json', body: '{"error":"Injected lost landing acknowledgement"}' });
+    });
+    const reconciled = dark.page.waitForResponse((response) => response.url().includes(`/api/crew/${workerFor(CHANGELOG).threadId}/landing?`));
     await changelog.getByRole('button', { name: 'Integrate into main' }).click();
     await dark.page.getByRole('button', { name: 'Land the branch' }).click();
     await changelog.locator('p').filter({ hasText: /Landed [0-9a-f]{7} → main as [0-9a-f]{7}, fast-forwarded\./ }).waitFor();
     const fastForward = await git(repo, ['rev-parse', 'main']);
+    const recovered = await (await reconciled).json();
+    check(recovered.contains && recovered.targetHead === fastForward && recovered.landed.head === fastForward, 'a lost reply reconciles the actual target and its receipt');
+    check(changelogPosts === 1, 'reconciling a lost reply never resends the landing');
     check(fastForward !== mainStart, 'landing moved main');
     check(fastForward === await git(repo, ['rev-parse', 'extendo/crew-changelog']), 'a target that had not moved fast-forwards onto the worker commit');
     check(await git(repo, ['log', '-1', '--format=%s', 'main']) === 'Note the empty-state copy in the changelog', 'main carries the worker commit itself, with no merge commit padding');
@@ -356,10 +367,8 @@ async function run() {
     check(await dark.page.getByText(STEER, { exact: true }).count() === 1, 'the worker transcript holds the steer exactly once');
     await shot(dark.page, '08-worker-transcript-1440-dark');
     await layout(dark.page, '1440 dark');
-    // The conflicting landing is deliberately refused with a 409, which the browser logs as a failed
-    // resource; everything else in the page has to be quiet.
-    const problems = dark.problems.filter((line) => !/status of 409/.test(line));
-    check(problems.length === 0, 'no console errors besides the refused landing: ' + (problems.join(' | ') || 'none'));
+    const problems = dark.problems.filter((line) => !/status of (409|502)/.test(line));
+    check(problems.length === 0, 'no console errors besides the refused landing and injected lost reply: ' + (problems.join(' | ') || 'none'));
     await dark.context.close();
 
     console.log('1440×900, light');

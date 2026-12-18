@@ -459,7 +459,7 @@ function Worker({ member, now, onOpenThread, connected, landingRequest, onApprov
       </>}
     </div>}
     {approval && requested && <div className={styles.crewNote} data-state="waiting-approval">
-      <p>The captain proposes landing <bdi dir="ltr">{member.branch}</bdi> at <Sha value={requested.expectedHead} /> into <bdi dir="ltr">{requested.target}</bdi>. The worktree is kept.</p>
+      <p>The captain proposes landing <bdi dir="ltr">{member.branch}</bdi> at <FullSha value={requested.expectedHead} /> into <bdi dir="ltr">{requested.target}</bdi>. The worktree is kept.</p>
       <p>{verificationLabel(member, requested.expectedHead)}</p>
       {expired && <p role="status">This landing approval expired.</p>}
       {!canAllow && canAnswer && <p>{reason ?? 'This request names a different revision or target. Deny it and ask the captain to propose the current revision.'}</p>}
