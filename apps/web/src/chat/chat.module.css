@@ -84,6 +84,12 @@
   min-block-size: 100%;
 }
 
+.chat > .lane {
+  padding-block: var(--space-1);
+  align-items: flex-start;
+  overflow-wrap: anywhere;
+}
+
 .empty {
   inline-size: 100%;
   max-inline-size: 32rem;
@@ -200,7 +206,7 @@
   margin-block-start: var(--space-2);
 }
 
-.userMessage > div {
+.userMessage > div[dir] {
   font: var(--type-lead);
   letter-spacing: var(--track-lead);
   max-block-size: 20rem;
@@ -233,6 +239,7 @@
 .noticeHead strong { color: var(--text); font-weight: 600; }
 .notice[data-outcome="failed"] .noticeHead > span { color: var(--destructive-text); }
 .notice > div:last-child { font: var(--type-lead); letter-spacing: var(--track-lead); white-space: pre-wrap; }
+.notice[data-kind="crew-land"] > div:last-child { font: var(--type-mono); letter-spacing: var(--track-mono); }
 
 .assistant,
 .working,
