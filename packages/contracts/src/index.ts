@@ -335,7 +335,7 @@ export interface VerificationEvidence {
   callId: string;
   command: string;
   cwd: string;
-  status: 'running' | 'passed' | 'failed' | 'timed-out' | 'cancelled' | 'denied' | 'expired' | 'not-run';
+  status: 'running' | 'passed' | 'failed' | 'timed-out' | 'cancelled' | 'denied' | 'expired' | 'unknown' | 'not-run';
   exitCode?: number | null;
   stdout?: string;
   stderr?: string;

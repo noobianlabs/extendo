@@ -4,8 +4,11 @@ import type { DragEvent, FormEvent } from 'react';
 import styles from './chat.module.css';
 
 const LIMIT = 128_000;
+const threadDrafts = new Map<string, string>();
 
 interface ComposerProps {
+  sessionId?: string;
+  focus?: boolean;
   running: boolean;
   steering: boolean;
   waiting: boolean;
@@ -21,9 +24,10 @@ interface ComposerProps {
 }
 
 export function Composer({
-  running, steering, waiting, loading, needsProvider, connected, providerLabel, suggestion, onSend, onCancel, onOpenSettings, onOpenPalette,
+  sessionId, focus, running, steering, waiting, loading, needsProvider, connected, providerLabel, suggestion, onSend, onCancel, onOpenSettings, onOpenPalette,
 }: ComposerProps) {
-  const text = useRef('');
+  const [draft, setDraft] = useState(() => sessionId ? threadDrafts.get(sessionId) ?? '' : '');
+  const text = useRef(draft);
   const composing = useRef(false);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -31,7 +35,6 @@ export function Composer({
   const dragDepth = useRef(0);
   const inFlight = useRef(false);
   const reading = useRef(false);
-  const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [attaching, setAttaching] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -42,7 +45,15 @@ export function Composer({
   function updateDraft(value: string) {
     text.current = value;
     setDraft(value);
+    if (sessionId) {
+      if (value) threadDrafts.set(sessionId, value);
+      else threadDrafts.delete(sessionId);
+    }
   }
+
+  useLayoutEffect(() => {
+    if (focus) textarea.current?.focus({ preventScroll: true });
+  }, [focus]);
 
   useLayoutEffect(() => {
     if (!suggestion) return;
@@ -133,7 +144,7 @@ export function Composer({
     return event.dataTransfer.types.includes('Files');
   }
 
-  const hint = loading ? 'Opening session…' : !connected ? 'Disconnected' : waiting ? 'Waiting for approval'
+  const hint = loading ? 'Opening session…' : !connected ? 'Reconnecting' : waiting ? 'Waiting for approval'
     : steering ? 'Send to steer this run' : sending ? 'Sending…' : attaching ? 'Reading file…' : '';
 
   return (

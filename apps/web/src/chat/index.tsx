@@ -1,5 +1,5 @@
 import { ArrowDown, CircleAlert, Plug, Terminal } from 'lucide-react';
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AgentStatus, ApprovalDecision, ApprovalRequest, LiveTool, Message, Subagent } from '@extendo/contracts';
 import { CapabilityStrip } from '../workshop';
 import { Composer } from './composer';
@@ -8,6 +8,8 @@ import styles from './chat.module.css';
 
 interface ChatSurfaceProps {
   title?: string;
+  sessionId?: string;
+  focusComposer?: boolean;
   messages: Message[];
   draft?: Extract<Message, { role: 'assistant' }>;
   approvals: ApprovalRequest[];
@@ -24,6 +26,7 @@ interface ChatSurfaceProps {
   onSend: (text: string) => Promise<void>;
   onCancel: () => void;
   onApproval: (id: string, decision: ApprovalDecision) => Promise<void>;
+  onOpenReview?: (request: ApprovalRequest) => void;
   onOpenSettings: () => void;
   onOpenPalette: () => void;
   onSelectDemo: () => void;
@@ -35,13 +38,15 @@ interface ChatSurfaceProps {
 }
 
 export function ChatSurface({
-  title, messages, draft, approvals, status, loading, error, providerLabel, needsProvider = false,
+  title, sessionId, focusComposer, messages, draft, approvals, status, loading, error, providerLabel, needsProvider = false,
   connected, subagents, waitingSubagents, onOpenSubagents, onSubagentApproval,
-  onSend, onCancel, onApproval, onOpenSettings, onOpenPalette, onSelectDemo, suggestions,
+  onSend, onCancel, onApproval, onOpenReview, onOpenSettings, onOpenPalette, onSelectDemo, suggestions,
   liveTools = [], pluginTools, pluginCount = 0, onOpenWorkshop = () => {},
 }: ChatSurfaceProps) {
   const seamed = new Set<string>();
   const scroll = useRef<HTMLDivElement>(null);
+  const receipt = useRef<HTMLElement>(null);
+  const receiptPrefix = useId();
   const following = useRef(true);
   const [away, setAway] = useState(false);
   const [suggestion, setSuggestion] = useState<{ text: string }>();
@@ -63,6 +68,11 @@ export function ChatSurface({
   const hasConversation = timeline.length > 0 || approvals.length > 0 || running;
   const latestTurn = timeline.findLast((message) => message.role === 'assistant')?.turnId;
   const tasks = suggestions?.filter(text => text.trim()) ?? [];
+  const actor = title?.trim() || 'Extendo';
+  const latestNotice = messages.findLast((message) => message.role === 'notice');
+  const receiptId = latestNotice ? `${receiptPrefix}-${latestNotice.id}` : undefined;
+  const receiptLabel = latestNotice?.kind === 'crew-land' ? latestNotice.title
+    : latestNotice?.kind === 'crew-wake' ? `${latestNotice.title} ${latestNotice.outcome === 'completed' ? 'returned' : latestNotice.outcome}` : '';
 
   useLayoutEffect(() => {
     const viewport = scroll.current;
@@ -81,6 +91,17 @@ export function ChatSurface({
 
   return (
     <section className={styles.chat} aria-label={title?.trim() || 'Conversation'}>
+      {latestNotice && (
+        <div className={styles.lane}>
+          <button type="button" className={styles.quietButton} aria-controls={receiptId}
+            onClick={() => {
+              receipt.current?.focus({ preventScroll: true });
+              receipt.current?.scrollIntoView({ block: 'nearest' });
+            }}><bdi>{receiptLabel}</bdi> · <time dateTime={latestNotice.at}>
+              {new Date(latestNotice.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
+            </time></button>
+        </div>
+      )}
       <div className={styles.history}>
         <div
           ref={scroll}
@@ -105,21 +126,26 @@ export function ChatSurface({
               <>
                 {timeline.map((message, index) => {
                   if (message.role === 'user') {
+                    const byline = message.author === 'person' ? 'You' : message.author === 'captain' ? 'Captain'
+                      : message.author === 'system' ? 'System' : 'Message';
                     return (
-                      <article key={message.id} className={styles.userMessage} aria-label="Your message">
+                      <article key={message.id} className={styles.userMessage} aria-label={byline}>
+                        <div className={styles.noticeHead}><strong>{byline}</strong></div>
                         <div dir="auto">{message.content}</div>
                       </article>
                     );
                   }
                   if (message.role === 'notice') {
                     const landed = message.kind === 'crew-land';
+                    const latest = message.id === latestNotice?.id;
                     return (
-                      <article key={message.id} className={styles.notice} data-kind={message.kind}
+                      <article key={message.id} ref={latest ? receipt : undefined} id={latest ? receiptId : undefined}
+                        tabIndex={latest ? -1 : undefined} className={styles.notice} data-kind={message.kind}
                         data-outcome={landed ? undefined : message.outcome}
-                        aria-label={landed ? 'Crew landing' : 'Crew report'}>
+                        aria-label={landed ? message.title : `Crew report · ${message.title}`}>
                         <div className={styles.noticeHead}>
-                          <strong>{message.title}</strong>
-                          <span>{landed ? 'landed' : message.outcome === 'completed' ? 'finished' : message.outcome}</span>
+                          <strong><bdi>{message.title}</bdi></strong>
+                          {landed ? <span>landed</span> : <span>Crew report · <span>{message.outcome === 'completed' ? 'finished' : message.outcome}</span></span>}
                         </div>
                         <div dir="auto">{message.content}</div>
                       </article>
@@ -143,11 +169,13 @@ export function ChatSurface({
                     <AssistantStep
                       key={message.id}
                       message={message}
+                      actor={actor}
                       startsReply={startsReply}
                       streaming={message === draft && status === 'working' && !approvals.length}
                       active={running && message.turnId === latestTurn}
                       approvalByCall={messageApprovals}
                       onApproval={onApproval}
+                      onOpenReview={onOpenReview}
                       connected={connected}
                       subagents={subagents}
                       onOpenSubagents={onOpenSubagents}
@@ -160,7 +188,8 @@ export function ChatSurface({
                 })}
                 {approvals.filter(request => !attachedApprovals.has(request.requestId)).map(request => (
                   <div className={styles.orphanTool} key={request.requestId}>
-                    <ToolCard call={request.call} approval={request} onApproval={onApproval} connected={connected} active />
+                    <ToolCard call={request.call} actor={actor} approval={request} onApproval={onApproval}
+                      onOpenReview={onOpenReview} connected={connected} active />
                   </div>
                 ))}
                 {status === 'working' && !draft && !approvals.length && (
@@ -224,6 +253,9 @@ export function ChatSurface({
       </span>
       <CapabilityStrip tools={liveTools} plugins={pluginCount} onOpen={onOpenWorkshop} />
       <Composer
+        key={sessionId}
+        sessionId={sessionId}
+        focus={focusComposer}
         running={running}
         steering={steering}
         waiting={status === 'waiting' || Boolean(approvals.length)}

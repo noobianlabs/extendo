@@ -54,6 +54,24 @@ describe('session store', () => {
     expect(projectModelMessages(store.replay(id)).map(({ role }) => role)).toEqual(['user', 'assistant', 'tool']);
   });
 
+  it('reopens identical inputs with their recorded authors without adding authors to provider history', () => {
+    const { id } = store.create({ title: 'Provenance', cwd: dataDir });
+    const content = 'Run the tests.';
+    for (const [index, author] of (['person', 'captain', 'system', undefined] as const).entries()) {
+      store.append(id, { type: 'user/message', data: { ...turn, messageId: String(index), content, author } });
+    }
+    store.close();
+    store = new SessionStore(dataDir);
+    const inputs = store.snapshot(id).messages;
+    expect(inputs).toEqual([
+      { role: 'user', turnId: 't', id: '0', content, author: 'person' },
+      { role: 'user', turnId: 't', id: '1', content, author: 'captain' },
+      { role: 'user', turnId: 't', id: '2', content, author: 'system' },
+      { role: 'user', turnId: 't', id: '3', content },
+    ]);
+    expect(projectModelMessages(store.replay(id))).toEqual(inputs.map(() => ({ role: 'user', content })));
+  });
+
   it('repairs a truncated mirror and seals an interrupted turn without rerunning tools', () => {
     const { id } = store.create({ title: 'Test', cwd: dataDir });
     store.appendMany(id, prefix);
