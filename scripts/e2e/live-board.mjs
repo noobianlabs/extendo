@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -28,28 +30,36 @@ git('config', 'user.email', 'fixture@example.test');
 git('add', 'package.json', 'verify.mjs', 'notes.txt');
 git('commit', '-qm', 'Start fixture');
 const fork = git('rev-parse', 'HEAD');
-const local = await startServer({ dataDir: join(directory, 'state'), port: 0, seed: false, env: {}, webRoot: join(root, 'apps/web/dist') });
-const { agent, crew, ctx, sessions, workspace } = local.runtime;
-const tool = (name, input) => ({ type: 'tool-call', call: { id: `call-${name}`, name, input } });
-ctx.get('providers').register(ctx, model, {
-  id: model,
-  async *stream({ messages }) {
-    const prompt = messages.findLast(({ role }) => role === 'user')?.content;
-    const last = messages.at(-1);
-    if (prompt === 'Delegate the local test.' && last.role === 'user') {
-      yield tool('crew.create', { title: workerTitle, brief: initial, base: 'main' });
-    } else if (prompt === initial && last.role === 'user') {
-      yield tool('write', { path: 'notes.txt', content: 'verified\n' });
-    } else if ((prompt === initial && last.result?.name === 'write') || (prompt === followup && last.role === 'user')) {
-      yield tool('shell', { command, timeoutMs: 20_000 });
-    } else if (last.result?.name === 'shell') {
-      yield { type: 'text-delta', delta: last.result.output?.exitCode === 0 ? firstReport : secondReport };
-    } else {
-      yield { type: 'text-delta', delta: prompt === 'Another project only.' ? 'UNRELATED REPLY' : 'I read the crew receipt.' };
-    }
-    yield { type: 'done' };
-  },
+const tool = (name, input) => ({ tool_calls: [{ index: 0, id: `call-${name}`, function: { name, arguments: JSON.stringify(input) } }] });
+const provider = createServer(async (request, response) => {
+  let raw = '';
+  for await (const chunk of request) raw += chunk;
+  const { messages } = JSON.parse(raw);
+  const prompt = messages.findLast(({ role }) => role === 'user')?.content;
+  const last = messages.at(-1);
+  let delta;
+  if (prompt === 'Delegate the local test.' && last.role === 'user') {
+    delta = tool('crew.create', { title: workerTitle, brief: initial, base: 'main' });
+  } else if (prompt === initial && last.role === 'user') {
+    delta = tool('write', { path: 'notes.txt', content: 'verified\n' });
+  } else if ((prompt === initial && last.tool_call_id === 'call-write') || (prompt === followup && last.role === 'user')) {
+    delta = tool('shell', { command, timeoutMs: 20_000 });
+  } else if (last.tool_call_id === 'call-shell') {
+    delta = { content: JSON.parse(last.content)?.exitCode === 0 ? firstReport : secondReport };
+  } else {
+    delta = { content: prompt === 'Another project only.' ? 'UNRELATED REPLY' : 'I read the crew receipt.' };
+  }
+  response.setHeader('Content-Type', 'text/event-stream');
+  const choices = [{ delta, finish_reason: delta.tool_calls ? 'tool_calls' : 'stop' }];
+  response.end(`data: ${JSON.stringify({ choices })}\n\ndata: [DONE]\n\n`);
 });
+provider.listen(0, '127.0.0.1');
+await once(provider, 'listening');
+const local = await startServer({
+  dataDir: join(directory, 'state'), port: 0, seed: false, webRoot: join(root, 'apps/web/dist'),
+  env: { OPENAI_BASE_URL: `http://127.0.0.1:${provider.address().port}/v1`, OPENAI_MODEL: model, OPENAI_API_KEY: 'test-fixture-only' },
+});
+const { agent, crew, sessions, workspace } = local.runtime;
 
 async function post(path, input, method = 'POST') {
   const response = await fetch(local.url + path, {
@@ -80,7 +90,7 @@ const report = () => history.getByRole('article', { name: `Crew report · ${work
 const approval = () => page.getByRole('region', { name: `Test approval for ${workerTitle}` });
 page.setDefaultTimeout(10_000);
 try {
-  await post('/api/settings', { provider: model, model }, 'PUT');
+  await post('/api/settings', { provider: 'openai', model }, 'PUT');
   await page.addInitScript(() => {
     let online = true;
     let current;
@@ -138,8 +148,8 @@ try {
   const other = join(directory, 'other');
   mkdirSync(other);
   const otherProject = workspace.openProject(other);
-  const unrelated = workspace.createThread(sessions, otherProject, { title: workerTitle, provider: model, model });
-  await agent.start(unrelated.sessionId, 'Another project only.', { provider: model, model, author: 'person' }).done;
+  const unrelated = workspace.createThread(sessions, otherProject, { title: workerTitle, provider: 'openai', model });
+  await agent.start(unrelated.sessionId, 'Another project only.', { provider: 'openai', model, author: 'person' }).done;
   assert.equal(await row(unrelated.id).count(), 0);
 
   const first = agent.approvals(worker.sessionId)[0];
@@ -191,5 +201,6 @@ try {
 } finally {
   await browser.close();
   await local.close();
+  provider.close();
   rmSync(directory, { recursive: true, force: true });
 }

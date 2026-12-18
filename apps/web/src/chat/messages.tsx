@@ -387,7 +387,7 @@ function ApprovalActions({ approval, actor, onApproval, onOpenReview, connected 
 
   return (
     <div className={styles.approval} aria-busy={Boolean(pending)}>
-      <div className={styles.approvalCopy} data-state="waiting-approval">
+      <div className={styles.approvalCopy} data-state="waiting-approval" data-proposed-action>
         <strong><bdi>{actor}</bdi> · Approval required</strong>
         <span>Proposed action: <code dir="ltr">{approval.call.name}</code></span>
         {approval.cwd && <span>Working directory: <code dir="ltr">{approval.cwd}</code></span>}

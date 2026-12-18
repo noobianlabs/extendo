@@ -92,14 +92,14 @@ export function ChatSurface({
   return (
     <section className={styles.chat} aria-label={title?.trim() || 'Conversation'}>
       {latestNotice && (
-        <div className={styles.lane}>
+        <div className={styles.lane} data-crew-receipt>
           <button type="button" className={styles.quietButton} aria-controls={receiptId}
             onClick={() => {
               receipt.current?.focus({ preventScroll: true });
               receipt.current?.scrollIntoView({ block: 'nearest' });
-            }}><bdi>{receiptLabel}</bdi> · <time dateTime={latestNotice.at}>
+            }}><span><bdi>{receiptLabel}</bdi> · <time dateTime={latestNotice.at}>
               {new Date(latestNotice.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
-            </time></button>
+            </time></span></button>
         </div>
       )}
       <div className={styles.history}>
