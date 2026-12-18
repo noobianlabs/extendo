@@ -2,7 +2,7 @@ import {
   ArrowUpRight, Check, ChevronRight, CircleAlert, CircleCheck, CircleDashed, CircleX, Clock3,
   GitBranch, GitCommitHorizontal, RefreshCw,
 } from 'lucide-react';
-import { Suspense, lazy, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { fullObjectIdPattern, type ApprovalDecision, type ApprovalRequest, type BranchDiff, type CrewMember, type FileChange, type Issue, type IssueState, type SteerMode, type Thread } from '@extendo/contracts';
 import { ApiError } from '../api';
@@ -114,10 +114,9 @@ function verificationLabel(member: CrewMember, head: string): string {
 }
 
 /** One worker: its branch and report, the review of what it wrote, landing it, and steering it. */
-function Worker({ member, now, onThread, onOpenThread, connected, landingRequest, onApproval }: {
+function Worker({ member, now, onOpenThread, connected, landingRequest, onApproval }: {
   member: CrewMember;
   now: number;
-  onThread: (thread: Thread) => void;
   onOpenThread?: (threadId: string) => void;
   connected: boolean;
   landingRequest?: ApprovalRequest;
@@ -145,16 +144,16 @@ function Worker({ member, now, onThread, onOpenThread, connected, landingRequest
   const [text, setText] = useState('');
   const [mode, setMode] = useState<SteerMode>('queue');
   const [sending, setSending] = useState(false);
-  const [revisionTurn, setRevisionTurn] = useState<string>();
+  const [revisionTurn, setRevisionTurn] = useState<{ requested: string; previous?: string }>();
   const [note, setNote] = useState<string>();
   const [confirm, setConfirm] = useState<{ request: ConfirmRequest; key?: string }>();
   const refresh = useRef<AbortController | undefined>(undefined);
   const reachable = connected && online;
   const available = reachable && !member.archived;
   const base = member.base;
-  const revisionPending = !!revisionTurn && revisionTurn !== member.latestSettledTurn?.turnId;
-  const revising = running || settling || sending || revisionPending;
   const turnId = member.latestSettledTurn?.turnId;
+  const revisionPending = !!revisionTurn && turnId !== revisionTurn.requested && (turnId === undefined || turnId === revisionTurn.previous);
+  const revising = running || settling || sending || revisionPending;
   const requested = landingArgs(landingRequest);
   const approval = requested?.threadId === member.threadId ? landingRequest : undefined;
   const reviewKey = JSON.stringify([member.threadId, member.branch, base, member.baseCommit, member.latestSettledTurn?.turnId, member.reportAt, approval?.requestId]);
@@ -228,7 +227,12 @@ function Worker({ member, now, onThread, onOpenThread, connected, landingRequest
   }, []);
 
   useEffect(() => {
-    if (!open || !available || revising) return;
+    if (!open) return;
+    if (!available || revising) {
+      setReview((value) => value.phase === 'closed' ? value : { ...value, phase: 'closed' });
+      setConfirm((value) => value?.key ? undefined : value);
+      return;
+    }
     load();
     const recheck = () => { if (!document.hidden) load(); };
     window.addEventListener('focus', recheck);
@@ -241,7 +245,7 @@ function Worker({ member, now, onThread, onOpenThread, connected, landingRequest
   }, [open, available, revising, load]);
 
   useEffect(() => { setOpened(undefined); }, [diff?.head]);
-  useEffect(() => { if (revisionTurn === member.latestSettledTurn?.turnId) setRevisionTurn(undefined); }, [revisionTurn, member.latestSettledTurn?.turnId]);
+  useEffect(() => { if (revisionTurn && !revisionPending) setRevisionTurn(undefined); }, [revisionTurn, revisionPending]);
   useEffect(() => {
     if (approval) setOpen(true);
   }, [approval?.requestId]);
@@ -271,7 +275,6 @@ function Worker({ member, now, onThread, onOpenThread, connected, landingRequest
     try {
       const result = await land(member.threadId, { expectedHead, target });
       setReceipt(result.landed);
-      if (result.thread) onThread(result.thread);
       load();
     } catch (error) {
       setProblem(error instanceof ApiError && error.status < 500 ? messageOf(error) : 'The server did not confirm the landing. Check the target and landing log before trying again.');
@@ -304,12 +307,11 @@ function Worker({ member, now, onThread, onOpenThread, connected, landingRequest
     setNote(undefined);
     try {
       const result = await steer(member.threadId, content, how);
-      if (result.turnId) setRevisionTurn(result.turnId);
+      if (result.turnId) setRevisionTurn({ requested: result.turnId, previous: turnId });
       setNote(result.delivered === 'interrupt' ? 'Interrupted — the turn ended and a new one started with your message.'
         : result.delivered === 'queue' ? 'Queued — delivered at the worker’s next step.'
         : 'Sent — the worker started a turn with it.');
       setText('');
-      if (result.thread) onThread(result.thread);
     } catch (error) {
       setProblem(messageOf(error));
     } finally {
@@ -516,10 +518,9 @@ function IssueRow({ issue }: { issue: Issue }) {
 }
 
 /** A captain's crew and the issues it filed: what each worker wrote, where it lands, and what needs a person. */
-export function CrewPanel({ thread, now, onThread, onOpenThread, connected = true, landingRequest, onApproval }: {
+export function CrewPanel({ thread, now, onOpenThread, connected = true, landingRequest, onApproval }: {
   thread?: Thread;
   now: number;
-  onThread?: (thread: Thread) => void;
   onOpenThread?: (threadId: string) => void;
   connected?: boolean;
   landingRequest?: ApprovalRequest;
@@ -527,7 +528,6 @@ export function CrewPanel({ thread, now, onThread, onOpenThread, connected = tru
 }) {
   const crew = thread?.crew ?? [];
   const issues = thread?.issues ?? [];
-  const keep = useMemo(() => onThread ?? (() => {}), [onThread]);
   if (thread?.role !== 'captain') {
     return <p className={styles.empty}>This thread is not a captain. Open a captain to see its crew.</p>;
   }
@@ -537,7 +537,7 @@ export function CrewPanel({ thread, now, onThread, onOpenThread, connected = tru
       <h3 className={styles.groupHeading}>Crew<span>{crew.length ? `${number.format(crew.length)} worker${crew.length === 1 ? '' : 's'}` : 'none'}</span></h3>
       {crew.length ? <ul className={styles.crewList}>
         {crew.map((member) => <Worker key={member.threadId} member={member} now={now}
-          onThread={keep} onOpenThread={onOpenThread} connected={connected}
+          onOpenThread={onOpenThread} connected={connected}
           landingRequest={landingRequest?.sessionId === thread.sessionId ? landingRequest : undefined} onApproval={onApproval} />)}
       </ul> : <p className={styles.empty}>No workers yet. Describe the task and ask your captain to delegate.</p>}
     </section>

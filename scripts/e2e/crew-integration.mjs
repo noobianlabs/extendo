@@ -429,11 +429,12 @@ async function run() {
     const haveA = new Promise((resolve) => { aReady = resolve; });
     await revisions.page.route(routePattern, async (route) => {
       const response = await route.fetch();
-      await new Promise((resolve) => { releaseA = resolve; aReady(); });
+      const snapshot = await response.json();
+      await new Promise((resolve) => { releaseA = resolve; aReady(snapshot); });
       await route.fulfill({ response }).catch(() => {});
     }, { times: 1 });
     await revisions.page.evaluate(() => window.dispatchEvent(new Event('focus')));
-    await haveA;
+    check((await haveA).head === a, 'the held response contains the original review A');
     check(await dialog.count() === 0, 'rechecking closes the pending confirmation');
     check(await integrate.isDisabled(), 'an in-flight read cannot authorize a landing');
 
@@ -446,8 +447,9 @@ async function run() {
     await git(snapshotWorker.worktree, ['add', '--', path]);
     await git(snapshotWorker.worktree, ['commit', '-m', 'Revised behavior for the guard']);
     const b = await git(snapshotWorker.worktree, ['rev-parse', 'HEAD']);
-    releaseA();
     await revision.getByText(new RegExp(`Branch moved ${a.slice(0, 7)} → ${b.slice(0, 7)}`)).waitFor({ timeout: 30_000 });
+    releaseA();
+    await settle(revisions.page);
     check(await integrate.isDisabled(), 'a delayed A response does not restore permission or adopt B');
     await shot(revisions.page, '12-superseded-a-1440-dark');
     await revision.getByRole('button', { name: `Review ${b.slice(0, 7)}` }).click();

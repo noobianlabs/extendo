@@ -437,7 +437,7 @@ export function Inspector({
       aria-label={shown.includes(name) ? undefined : name}
       className={styles.panel} hidden={active !== name} tabIndex={0}>
       {active === name && (!thread && name !== 'Preview' ? <p className={styles.empty}>Open a thread to inspect its work.</p>
-        : name === 'Crew' ? <CrewPanel thread={thread} now={now} onThread={onThread} onOpenThread={onOpenThread}
+        : name === 'Crew' ? <CrewPanel thread={thread} now={now} onOpenThread={onOpenThread}
           connected={connected} landingRequest={landingRequest} onApproval={onApproval} />
         : name === 'Subagents' ? <SubagentsPanel thread={thread} now={now} onSteer={onSteer} onStop={onStop} onApproval={onApproval} />
         : name === 'Preview' ? <PreviewPane thread={thread} now={now} />

@@ -274,7 +274,6 @@ export class CrewService {
     if (this.landing.has(worker.id)) throw new GitError('unsafe', 'Wait for the worker’s landing to settle before archiving it');
     this.options.agent.cancel(worker.sessionId);
     this.options.workspace.setThreadArchived(worker.id, true);
-    this.options.ctx.emit('thread/changed', { sessionId: worker.sessionId });
     return { threadId: worker.id, archived: true };
   }
 
