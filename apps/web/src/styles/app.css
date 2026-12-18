@@ -24,7 +24,6 @@ code, pre, kbd, samp, bdi[dir="ltr"] {
   transition:
     transform var(--dur-1) var(--ease-out),
     background-color var(--dur-1) var(--ease-out),
-    border-color var(--dur-1) var(--ease-out),
     color var(--dur-1) var(--ease-out),
     opacity var(--dur-1) var(--ease-out);
 }
