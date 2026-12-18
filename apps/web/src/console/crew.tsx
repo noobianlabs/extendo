@@ -140,6 +140,7 @@ function Worker({ member, now, onThread, onOpenThread, connected, landingRequest
   const [uncertain, setUncertain] = useState<{ expectedHead: string; target: string }>();
   const [checkingLanding, setCheckingLanding] = useState(false);
   const [answered, setAnswered] = useState<string>();
+  const [showReport, setShowReport] = useState(false);
   const [online, setOnline] = useState(() => navigator.onLine);
   const [text, setText] = useState('');
   const [mode, setMode] = useState<SteerMode>('queue');
@@ -261,6 +262,7 @@ function Worker({ member, now, onThread, onOpenThread, connected, landingRequest
   const expired = !!approval?.expiresAt && Date.parse(approval.expiresAt) <= now;
   const canAnswer = !!approval && !!onApproval && reachable && !expired && answered !== approval.requestId;
   const canAllow = canAnswer && canLand && requested?.expectedHead === diff?.head && requested?.target === base;
+  const showsLanding = !landedHere || (!!diff && landedHere.head !== diff.head);
 
   const integrate = async (expectedHead: string, target: string) => {
     setLanding(true);
@@ -350,7 +352,13 @@ function Worker({ member, now, onThread, onOpenThread, connected, landingRequest
     {member.worktree && <p className={styles.crewSeen}><code dir="ltr" title={member.worktree} aria-label={member.worktree}>{nameOf(member.worktree).name}</code></p>}
     {member.report && <>
       {(revising || member.latestSettledTurn?.outcome === 'cancelled') && <p className={styles.crewNote}>Previous report</p>}
-      <blockquote className={styles.crewReport} dir="auto">{member.report}</blockquote>
+      <blockquote id={`${id}-report`} className={styles.crewReport} dir="auto">
+        {!showReport && member.report.length > 240 ? `${member.report.slice(0, 240).trimEnd()}…` : member.report}
+      </blockquote>
+      {member.report.length > 240 && <button type="button" className={styles.crewAction}
+        aria-expanded={showReport} aria-controls={`${id}-report`} onClick={() => setShowReport(!showReport)}>
+        {showReport ? 'Collapse report' : 'Read full report'}
+      </button>}
     </>}
     {member.latestSettledTurn?.commitResult === 'failed' && <p className={styles.crewProblem} role="alert">
       Changes could not be committed: {member.latestSettledTurn.commitError ?? 'Check the worker worktree.'}
@@ -379,7 +387,7 @@ function Worker({ member, now, onThread, onOpenThread, connected, landingRequest
           setOpened(undefined);
           setOpen(!open);
         }}>{open ? 'Hide change' : 'Review change'}</button>
-      {base && !approval && (!landedHere || (diff && landedHere.head !== diff.head)) && <button type="button"
+      {base && !approval && showsLanding && <button type="button"
         className={styles.crewPrimary} disabled={!canLand} aria-describedby={reason ? `${id}-landing-block` : undefined}
         onClick={() => {
           if (!canLand || !diff) return;
@@ -397,7 +405,7 @@ function Worker({ member, now, onThread, onOpenThread, connected, landingRequest
     </div>
     {uncertain && <button type="button" className={styles.crewAction} disabled={!available || checkingLanding}
       onClick={() => void checkLanding(uncertain)}>{checkingLanding ? 'Checking landing…' : 'Check landing status'}</button>}
-    {reason && (!landedHere || landedHere.head !== diff?.head) && <p id={`${id}-landing-block`} className={styles.crewNote}>{reason}</p>}
+    {reason && showsLanding && <p id={`${id}-landing-block`} className={styles.crewNote}>{reason}</p>}
     {open && <div className={styles.crewDiff} id={`${id}-diff`} data-state={revising ? 'previous' : review.phase} aria-busy={review.phase === 'reading'}>
       {review.phase === 'reading' && <p className={styles.crewNote} role="status">Reading <bdi dir="ltr">{member.branch}</bdi>…</p>}
       {review.phase === 'failed' && <p className={styles.crewProblem} role="alert">Could not read <bdi dir="ltr">{member.branch}</bdi>. {review.error}</p>}

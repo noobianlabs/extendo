@@ -239,7 +239,8 @@ async function run() {
     check(await git(repo, ['rev-parse', '--verify', 'refs/heads/extendo/crew-changelog']) === fastForward, 'the worker branch still points at its commit');
     check(await changelog.getByText(/Branch and worktree kept at/).isVisible(), 'the row says the worktree was kept');
     check(await changelog.getByText(/^Landed [0-9a-f]{7}$/).isVisible(), 'the crew row shows the landing with its commit');
-    const landing = dark.page.getByRole('article', { name: 'Crew landing' });
+    const landing = dark.page.locator('article[data-kind="crew-land"]');
+    await landing.first().waitFor();
     check(await landing.count() === 1, 'the captain transcript records the landing');
     check(await landing.first().getByText('Landed extendo/crew-changelog').isVisible(), 'the landing note names the branch it landed');
     await shot(dark.page, '03-landed-1440-dark');
@@ -270,7 +271,7 @@ async function run() {
     check(await git(repo, ['rev-parse', 'main']) === merged, 'the target branch is still at its original commit after the refusal');
     check(await git(repo, ['status', '--porcelain']) === '', 'the project checkout is untouched after the refusal');
     check(await layoutWorker.getByText(/^Landed [0-9a-f]{7}$/).count() === 0, 'the refused worker does not read as landed');
-    check(await dark.page.getByRole('article', { name: 'Crew landing' }).count() === 2, 'a refused landing records nothing in the captain log');
+    check(await landing.count() === 2, 'a refused landing records nothing in the captain log');
     await shot(dark.page, '05-conflict-1440-dark');
     await audit(dark.page, '1440 dark, refused landing');
 
@@ -311,6 +312,12 @@ async function run() {
     check(steered.filter((event) => event.type === 'turn/end').every((event) => event.data.outcome === 'completed'), 'the steered turn still ended as a completed turn');
 
     // 5. Interrupt mode: the turn ends, and a new one starts with the message.
+    const queuedTurn = steered.filter((event) => event.type === 'turn/end').at(-1).data.turnId;
+    await until(async () => {
+      const snapshot = (await (await fetch(app.url + '/api/threads')).json()).find(({ id }) => id === captain.id);
+      return snapshot.crew.some((member) => member.sessionId === changelogId && member.latestSettledTurn?.turnId === queuedTurn && member.status === 'idle');
+    }, 'the queued turn to finish settling and publish its report');
+    await modes.waitFor({ state: 'hidden' });
     await input.fill('Take another pass over the changelog line.');
     await changelog.getByRole('button', { name: 'Send to worker' }).click();
     await changelog.getByText('Working', { exact: true }).waitFor({ timeout: 15_000 });
@@ -473,6 +480,53 @@ async function run() {
     check(await git(repo, ['status', '--porcelain']) === '', 'the project checkout is still clean');
     const branches = await git(repo, ['branch', '--list', 'extendo/crew-*']);
     check(branches.split('\n').length === 4, 'every worker branch still exists');
+
+    console.log('1440×900, dark — review-bound tool approval');
+    const approvalSession = await session(browser, { theme: 'dark' });
+    await openCrew(approvalSession.page, app.url);
+    await approvalSession.page.getByRole('tab', { name: 'Overview' }).click();
+    const { agent, ctx } = app.server.runtime;
+    let call;
+    ctx.get('providers').register(ctx, 'landing-fixture', {
+      id: 'landing-fixture',
+      async *stream() {
+        if (call) { yield { type: 'tool-call', call }; call = undefined; }
+        yield { type: 'done' };
+      },
+    });
+    async function propose(expectedHead, id) {
+      await until(() => agent.status(captain.sessionId) === 'idle', 'the captain to settle');
+      call = { id, name: 'crew.land', input: { threadId: snapshotWorker.threadId, target: 'main', expectedHead } };
+      const handle = agent.start(captain.sessionId, 'Propose the specific reviewed revision.', { provider: 'landing-fixture', model: 'scripted', interactive: false });
+      return { handle };
+    }
+    const staleTool = await propose(a, 'stale-landing');
+    const openReview = approvalSession.page.getByRole('button', { name: 'Open review', exact: true });
+    await openReview.click();
+    const approvalPanel = approvalSession.page.getByRole('tabpanel', { name: 'Crew' });
+    const approvalRow = row(approvalPanel, CHANGELOG);
+    await approvalRow.getByText(new RegExp(`Reviewing ${b.slice(0, 7)}`)).waitFor();
+    const allow = approvalRow.getByRole('button', { name: 'Allow landing once' });
+    check(await allow.isDisabled(), 'Open review leads to the worker and leaves a mismatched tool request blocked');
+    check(await approvalRow.getByRole('button', { name: 'Integrate into main' }).count() === 0, 'tool approval and HTTP integration are mutually exclusive');
+    check(await git(repo, ['rev-parse', 'main']) === merged, 'a mismatched tool approval leaves the target unchanged');
+    await approvalRow.getByRole('button', { name: 'Deny landing' }).click();
+    await staleTool.handle.done;
+
+    const currentTool = await propose(b, 'current-landing');
+    await until(() => allow.isEnabled(), 'an exact reviewed head to become answerable');
+    await shot(approvalSession.page, '14-tool-approval-1440-dark');
+    let httpIntegrations = 0;
+    approvalSession.page.on('request', (request) => {
+      if (request.method() === 'POST' && request.url().endsWith('/integrate')) httpIntegrations++;
+    });
+    await allow.click();
+    await currentTool.handle.done;
+    const toolParent = (await git(repo, ['log', '-1', '--format=%P', 'main'])).split(' ');
+    check(toolParent.length === 2 && toolParent[0] === merged && toolParent[1] === b, 'one-shot tool approval lands exactly B into the intended target');
+    check(httpIntegrations === 0, 'answering the tool never submits an HTTP landing');
+    check((await events(app, captain.sessionId)).filter(({ type, data }) => type === 'crew/land' && data.head === b && data.commit).length === 1, 'the tool writes one receipt naming incoming B and its result');
+    await approvalSession.context.close();
     console.log('\ncrew integration flow passed');
   } finally {
     await browser.close();
