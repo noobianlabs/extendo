@@ -20,12 +20,16 @@ async function blob(exec: Exec, root: string, mode: string, id: string, path: st
 
 /** Commits on one side of a range, newest first, exactly as `git log` lists them. */
 export async function commitsIn(exec: Exec, root: string, range: string): Promise<BranchCommit[]> {
-  const result = await exec('git', ['log', '--format=%H%x1f%h%x1f%s%x1f%an%x1f%aI', range], { cwd: root });
+  const result = await exec('git', ['log', '-z', '--format=%H%x00%h%x00%s%x00%an%x00%aI', range], { cwd: root });
   if (result.code !== 0) throw new GitError('failed', firstLine(result.stderr) || `Could not read commits in ${range}`);
-  return result.stdout.split('\n').flatMap((line) => {
-    const [sha, shortSha, subject, author, at] = line.split('\u001f');
-    return sha && shortSha ? [{ sha, shortSha, subject: subject ?? '', author: author ?? '', at: at ?? '' }] : [];
-  });
+  const fields = result.stdout.split('\0');
+  const commits: BranchCommit[] = [];
+  for (let i = 0; i < fields.length - 1; i += 5) {
+    const [sha, shortSha, subject, author, at] = fields.slice(i, i + 5);
+    if (!sha || !shortSha || !at) throw new GitError('failed', `Could not read commits in ${range}`);
+    commits.push({ sha, shortSha, subject: subject ?? '', author: author ?? '', at });
+  }
+  return commits;
 }
 
 /**
@@ -61,7 +65,7 @@ export async function compareBranches(
   const commits = await commitsIn(exec, root, `${mergeBase}..${head}`);
   if (!commits.length) return { base, branch, head, mergeBase, commits: [], files: [], empty: true };
 
-  const options = ['--no-renames', '--no-ext-diff', '--ignore-submodules=none', '-z'];
+  const options = ['--no-renames', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', '-z'];
   const [names, counts] = await Promise.all([
     exec('git', ['diff', '--raw', '--no-abbrev', ...options, mergeBase, head, '--'], { cwd: root }),
     exec('git', ['diff', '--numstat', ...options, mergeBase, head, '--'], { cwd: root }),

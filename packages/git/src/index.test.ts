@@ -668,6 +668,38 @@ describe('comparing a branch with its base', () => {
     const path = await repository();
     await expect(git.compare(path, { base: 'main', branch: 'extendo/gone' })).rejects.toMatchObject({ code: 'failed' });
   });
+
+  it('reports a failed log or counts read instead of returning a successful empty snapshot', async () => {
+    const path = await repository();
+    const worker = await git.createWorktree(path, { title: 'Broken reads' });
+    await writeFile(join(worker.path, 'src/app.ts'), 'changed\n');
+    await git.commitAll(worker.path, 'Change a line');
+    for (const flag of ['--format=%H%x00%h%x00%s%x00%an%x00%aI', '--numstat']) {
+      const failed = new GitService({ exec: (command, args, options) => args.includes(flag)
+        ? Promise.resolve({ code: 1, stdout: '', stderr: 'could not read Git data' })
+        : real(command, args, options) });
+      await expect(failed.compare(path, { base: 'main', branch: worker.branch })).rejects.toMatchObject({
+        code: 'failed', message: 'could not read Git data',
+      });
+    }
+  });
+
+  it('shows unavailable bytes honestly and preserves an unusual path', async () => {
+    const path = await repository();
+    const worker = await git.createWorktree(path, { title: 'Large and binary data' });
+    await writeFile(join(worker.path, 'binary.dat'), Buffer.from([65, 0, 66]));
+    await writeFile(join(worker.path, 'large.txt'), 'é'.repeat(150_000));
+    await writeFile(join(worker.path, 'odd\tname.txt'), 'a\nb\n');
+    const commit = await git.commitAll(worker.path, 'Compare complete metadata');
+    const diff = await git.compare(path, { base: 'main', branch: worker.branch, from: worker.baseCommit });
+    expect(diff.head).toBe(commit?.sha);
+    expect(diff.files).toMatchObject([
+      { path: 'binary.dat', before: '', after: '', binary: true },
+      { path: 'large.txt', before: '', truncated: true, additions: 1, deletions: 0 },
+      { path: 'odd\tname.txt', before: '', after: 'a\nb\n', additions: 2, deletions: 0 },
+    ]);
+    expect(Buffer.byteLength(diff.files[1]!.after)).toBe(256 * 1024);
+  });
 });
 
 describe('reviewing a branch after it landed', () => {

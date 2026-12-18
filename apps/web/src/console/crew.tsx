@@ -7,7 +7,7 @@ import type { FormEvent } from 'react';
 import { fullObjectIdPattern, type ApprovalDecision, type ApprovalRequest, type BranchDiff, type CrewMember, type FileChange, type Issue, type IssueState, type SteerMode, type Thread } from '@extendo/contracts';
 import { ApiError } from '../api';
 import { ConfirmDialog, type ConfirmRequest } from '../studio/dialogs';
-import { land, readDiff, steer } from '../crew/client';
+import { land, readDiff, readLanding, steer } from '../crew/client';
 import { boardLabels, relativeTime } from './board';
 import { WorkerVerification } from './workerVerification';
 import styles from './console.module.css';
@@ -80,6 +80,7 @@ type Review = {
   diff?: BranchDiff;
   next?: BranchDiff;
   key?: string;
+  turnId?: string;
   phase: 'closed' | 'reading' | 'current' | 'moved' | 'failed';
   same?: boolean;
   error?: string;
@@ -96,7 +97,11 @@ function landingArgs(request?: ApprovalRequest) {
 }
 
 function Sha({ value }: { value: string }) {
-  return <code className={styles.crewSha} dir="ltr" title={value} tabIndex={0} aria-label={value}>{value.slice(0, 7)}</code>;
+  return <code className={styles.crewSha} dir="ltr" title={value} aria-label={value}>{value.slice(0, 7)}</code>;
+}
+
+function FullSha({ value }: { value: string }) {
+  return <code dir="ltr">{value.slice(0, 20)}<wbr />{value.slice(20, 40)}<wbr />{value.slice(40)}</code>;
 }
 
 function verificationLabel(member: CrewMember, head: string): string {
@@ -132,7 +137,8 @@ function Worker({ member, now, onThread, onOpenThread, connected, landingRequest
   const [opened, setOpened] = useState<string>();
   const [landing, setLanding] = useState(false);
   const [receipt, setReceipt] = useState(member.landed);
-  const [uncertain, setUncertain] = useState<string>();
+  const [uncertain, setUncertain] = useState<{ expectedHead: string; target: string }>();
+  const [checkingLanding, setCheckingLanding] = useState(false);
   const [answered, setAnswered] = useState<string>();
   const [online, setOnline] = useState(() => navigator.onLine);
   const [text, setText] = useState('');
@@ -147,6 +153,7 @@ function Worker({ member, now, onThread, onOpenThread, connected, landingRequest
   const base = member.base;
   const revisionPending = !!revisionTurn && revisionTurn !== member.latestSettledTurn?.turnId;
   const revising = running || settling || sending || revisionPending;
+  const turnId = member.latestSettledTurn?.turnId;
   const requested = landingArgs(landingRequest);
   const approval = requested?.threadId === member.threadId ? landingRequest : undefined;
   const reviewKey = JSON.stringify([member.threadId, member.branch, base, member.baseCommit, member.latestSettledTurn?.turnId, member.reportAt, approval?.requestId]);
@@ -168,7 +175,7 @@ function Worker({ member, now, onThread, onOpenThread, connected, landingRequest
           if (previous.diff && previous.diff.head !== value.head && acceptHead !== value.head) {
             return { ...previous, key: reviewKey, next: value, phase: 'moved' };
           }
-          return { diff: value, key: reviewKey, phase: 'current', same: previous.diff?.head === value.head && previous.key !== reviewKey };
+          return { diff: value, key: reviewKey, phase: 'current', turnId, same: previous.diff?.head === value.head && previous.turnId !== turnId };
         });
       })
       .catch((error: unknown) => {
@@ -176,7 +183,38 @@ function Worker({ member, now, onThread, onOpenThread, connected, landingRequest
           setReview((value) => ({ ...value, phase: 'failed', error: messageOf(error) }));
         }
       });
-  }, [member.threadId, member.branch, base, reviewKey]);
+  }, [member.threadId, member.branch, base, reviewKey, turnId]);
+
+  const checkLanding = useCallback(async (input: { expectedHead: string; target: string }, signal?: AbortSignal) => {
+    setCheckingLanding(true);
+    try {
+      const result = await readLanding(member.threadId, input, signal);
+      if (signal?.aborted) return;
+      if (result.pending) {
+        setProblem('The target still has a landing in progress. Check its status before trying again.');
+        return;
+      }
+      if (result.landed) setReceipt(result.landed);
+      if (result.contains && !result.landed) {
+        setProblem(`The target contains ${input.expectedHead}, but no landing was recorded. Check Git before taking another action.`);
+        return;
+      }
+      setUncertain(undefined);
+      setProblem(result.landed ? undefined : 'The target does not contain that revision. Re-read the branch before deciding again.');
+      setReview((previous) => ({ ...previous, phase: 'closed' }));
+    } catch (error) {
+      if (!signal?.aborted) setProblem(`Could not check the landing: ${messageOf(error)}`);
+    } finally {
+      if (!signal?.aborted) setCheckingLanding(false);
+    }
+  }, [member.threadId]);
+
+  useEffect(() => {
+    if (!available || !uncertain) return;
+    const controller = new AbortController();
+    void checkLanding(uncertain, controller.signal);
+    return () => controller.abort();
+  }, [available, uncertain, checkLanding]);
 
   useEffect(() => {
     const sync = () => setOnline(navigator.onLine);
@@ -209,7 +247,7 @@ function Worker({ member, now, onThread, onOpenThread, connected, landingRequest
 
   const reason = !available ? (reachable ? 'This worker is archived.' : 'Reconnecting. Landing is unavailable offline.')
     : revising ? 'Wait for the worker to finish and re-read the branch.'
-    : uncertain && landedHere?.head !== uncertain ? 'Landing outcome unknown. Check the target and landing log before trying again.'
+    : uncertain ? 'Landing outcome unknown. Check the target and landing log before trying again.'
     : !open ? 'Open the review before landing.'
     : review.phase === 'failed' ? 'The branch could not be read. Re-read it before landing.'
     : review.phase === 'moved' ? 'Review the new revision before landing.'
@@ -220,7 +258,8 @@ function Worker({ member, now, onThread, onOpenThread, connected, landingRequest
     : landing ? 'Landing is in progress.'
     : undefined;
   const canLand = !reason && !!diff && !!base;
-  const canAnswer = !!approval && !!onApproval && reachable && answered !== approval.requestId;
+  const expired = !!approval?.expiresAt && Date.parse(approval.expiresAt) <= now;
+  const canAnswer = !!approval && !!onApproval && reachable && !expired && answered !== approval.requestId;
   const canAllow = canAnswer && canLand && requested?.expectedHead === diff?.head && requested?.target === base;
 
   const integrate = async (expectedHead: string, target: string) => {
@@ -235,7 +274,7 @@ function Worker({ member, now, onThread, onOpenThread, connected, landingRequest
     } catch (error) {
       setProblem(error instanceof ApiError && error.status < 500 ? messageOf(error) : 'The server did not confirm the landing. Check the target and landing log before trying again.');
       setConflict(conflictPaths(error) ?? []);
-      if (!(error instanceof ApiError) || error.status >= 500) setUncertain(expectedHead);
+      if (!(error instanceof ApiError) || error.status >= 500) setUncertain({ expectedHead, target });
       else if (error.code === 'stale-review') load();
       else if (error.code === 'unsafe' && error.detail?.actualTarget) load();
     } finally {
@@ -294,7 +333,7 @@ function Worker({ member, now, onThread, onOpenThread, connected, landingRequest
   };
 
   const files = diff?.files ?? [];
-  return <li className={styles.crewMember} data-open={open || undefined}>
+  return <li className={styles.crewMember} data-worker-id={member.threadId} data-open={open || undefined}>
     <div className={styles.crewTop}>
       <StateMark member={member} />
       {onOpenThread
@@ -348,7 +387,7 @@ function Worker({ member, now, onThread, onOpenThread, connected, landingRequest
           setConfirm({ key: reviewKey, request: {
             title: `Land ${diff.branch}`,
             description: <>
-              <p>Integrate <code dir="ltr">{diff.branch}</code> at <code dir="ltr">{expectedHead}</code> into <code dir="ltr">{base}</code>. The worker branch and its worktree are kept.</p>
+              <p>Integrate <code dir="ltr">{diff.branch}</code> at <FullSha value={expectedHead} /> into <code dir="ltr">{base}</code>. The worker branch and its worktree are kept.</p>
               <p>{verificationLabel(member, expectedHead)}</p>
             </>,
             confirmLabel: 'Land the branch',
@@ -356,6 +395,8 @@ function Worker({ member, now, onThread, onOpenThread, connected, landingRequest
           } });
         }}>{landing ? 'Landing…' : `Integrate into ${base}`}</button>}
     </div>
+    {uncertain && <button type="button" className={styles.crewAction} disabled={!available || checkingLanding}
+      onClick={() => void checkLanding(uncertain)}>{checkingLanding ? 'Checking landing…' : 'Check landing status'}</button>}
     {reason && (!landedHere || landedHere.head !== diff?.head) && <p id={`${id}-landing-block`} className={styles.crewNote}>{reason}</p>}
     {open && <div className={styles.crewDiff} id={`${id}-diff`} data-state={revising ? 'previous' : review.phase} aria-busy={review.phase === 'reading'}>
       {review.phase === 'reading' && <p className={styles.crewNote} role="status">Reading <bdi dir="ltr">{member.branch}</bdi>…</p>}
@@ -374,6 +415,11 @@ function Worker({ member, now, onThread, onOpenThread, connected, landingRequest
         <button type="button" className={styles.crewRefresh} aria-label="Re-read the branch" title="Re-read the branch"
           disabled={!available || revising || landing} onClick={() => load()}><RefreshCw size={12} aria-hidden="true" /></button>
       </div>
+      {diff && <details className={styles.crewNote}>
+        <summary>Full commit IDs</summary>
+        <p>Revision <FullSha value={diff.head} /></p>
+        <p>Fork <FullSha value={diff.mergeBase} /></p>
+      </details>}
       {diff && diff.empty && <p className={styles.crewEmptyNote}>
         No commits on this branch yet, so there is nothing to diff and nothing to land.
       </p>}
@@ -405,6 +451,7 @@ function Worker({ member, now, onThread, onOpenThread, connected, landingRequest
     {approval && requested && <div className={styles.crewNote} data-state="waiting-approval">
       <p>The captain proposes landing <bdi dir="ltr">{member.branch}</bdi> at <Sha value={requested.expectedHead} /> into <bdi dir="ltr">{requested.target}</bdi>. The worktree is kept.</p>
       <p>{verificationLabel(member, requested.expectedHead)}</p>
+      {expired && <p role="status">This landing approval expired.</p>}
       {!canAllow && canAnswer && <p>{reason ?? 'This request names a different revision or target. Deny it and ask the captain to propose the current revision.'}</p>}
       {answered === approval.requestId && <p role="status">Answer sent. Waiting for the decision to settle…</p>}
       <div className={styles.crewActions}>
@@ -450,7 +497,7 @@ function Worker({ member, now, onThread, onOpenThread, connected, landingRequest
 }
 
 function IssueRow({ issue }: { issue: Issue }) {
-  return <li className={styles.crewIssue} data-state={issue.state}>
+  return <li className={styles.crewIssue} data-issue-id={issue.id} data-state={issue.state}>
     <span className={styles.crewIssueNumber}>#{number.format(issue.number)}</span>
     <div className={styles.crewIssueBody}>
       <bdi className={styles.crewIssueTitle} dir="auto">{issue.title}</bdi>
@@ -482,7 +529,8 @@ export function CrewPanel({ thread, now, onThread, onOpenThread, connected = tru
       <h3 className={styles.groupHeading}>Crew<span>{crew.length ? `${number.format(crew.length)} worker${crew.length === 1 ? '' : 's'}` : 'none'}</span></h3>
       {crew.length ? <ul className={styles.crewList}>
         {crew.map((member) => <Worker key={member.threadId} member={member} now={now}
-          onThread={keep} onOpenThread={onOpenThread} connected={connected} landingRequest={landingRequest} onApproval={onApproval} />)}
+          onThread={keep} onOpenThread={onOpenThread} connected={connected}
+          landingRequest={landingRequest?.sessionId === thread.sessionId ? landingRequest : undefined} onApproval={onApproval} />)}
       </ul> : <p className={styles.empty}>No workers yet. Describe the task and ask your captain to delegate.</p>}
     </section>
     <section className={styles.group} aria-label="Issues">

@@ -78,6 +78,7 @@ export class CrewService {
   private readonly waiters = new Map<string, Set<Waiter>>();
   private readonly settling = new Map<string, Promise<void>>();
   private readonly landing = new Set<string>();
+  private readonly landingTargets = new Set<string>();
   private readonly maxCrew: number;
   private closed = false;
   private readonly ready: Promise<void>;
@@ -233,8 +234,12 @@ export class CrewService {
       }
     };
     guard();
-    if (this.landing.has(worker.id)) throw new GitError('unsafe', 'This worker already has a landing in progress');
+    const targetKey = `${project.path}\0${input.target}`;
+    if (this.landing.has(worker.id) || this.landingTargets.has(targetKey)) {
+      throw new GitError('unsafe', 'This worker or target already has a landing in progress');
+    }
     this.landing.add(worker.id);
+    this.landingTargets.add(targetKey);
     try {
       const result = await this.options.git.integrate(project.path, { ...input, branch: worker.branch, guard });
       const event = this.options.sessions.append(captain.sessionId, {
@@ -248,12 +253,25 @@ export class CrewService {
       return { landed, worker: await this.summary(worker) };
     } finally {
       this.landing.delete(worker.id);
+      this.landingTargets.delete(targetKey);
     }
   }
 
+  async landingStatus(captain: ThreadRow, workerId: string, input: z.infer<typeof landingInput>) {
+    const worker = this.worker(captain, workerId);
+    const project = this.options.workspace.project(captain.projectId);
+    if (!project || input.target !== workerBase(worker)) {
+      throw new GitError('unsafe', 'This worker no longer has the reviewed landing target. Check the original target in Git.');
+    }
+    const target = await this.options.git.targetContains(project.path, input.target, input.expectedHead.toLowerCase());
+    const landed = landingsIn(this.options.sessions.replay(captain.sessionId), worker.id)
+      .findLast((receipt) => receipt.target === input.target && receipt.head === input.expectedHead.toLowerCase());
+    return { ...target, landed, pending: this.landingTargets.has(`${project.path}\0${input.target}`) };
+  }
 
   async archive(captain: ThreadRow, workerId: string): Promise<Record<string, unknown>> {
     const worker = this.worker(captain, workerId);
+    if (this.landing.has(worker.id)) throw new GitError('unsafe', 'Wait for the worker’s landing to settle before archiving it');
     this.options.agent.cancel(worker.sessionId);
     this.options.workspace.setThreadArchived(worker.id, true);
     this.options.ctx.emit('thread/changed', { sessionId: worker.sessionId });
@@ -686,6 +704,16 @@ export function crewPlugin(options: { git: GitService; maxCrew?: number }) {
       const pullRequests = ctx.has('pullRequests') ? ctx.get<CrewOptions['pullRequests']>('pullRequests') : undefined;
       const crew = new CrewService({ ctx, workspace, sessions, agent, git: options.git, pullRequests, maxCrew: options.maxCrew });
       ctx.provide('crew', crew);
+      ctx.onWaterfall('tools/pre-execute', (value, next) => {
+        const { call, context } = value;
+        if (call.name !== 'crew.create') return next(value);
+        const captain = workspace.threadBySession(context.sessionId);
+        if (captain?.role !== 'captain') return { ...value, denied: 'Only a captain can create crew workers' };
+        const input = call.input;
+        if (!input || typeof input !== 'object' || Array.isArray(input) || input.base !== undefined) return next(value);
+        if (!captain.branch) return { ...value, denied: 'Select a captain branch before creating a worker' };
+        return next({ ...value, call: { ...call, input: { ...input, base: captain.branch } } });
+      });
       const registry = ctx.get<Registry<Tool>>('tools');
       for (const tool of crewTools(crew)) registry.register(ctx, tool.name, tool);
       ctx.get<Registry<SystemSection>>('system').register(ctx, 'crew', {

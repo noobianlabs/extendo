@@ -103,6 +103,15 @@ export function createCrewApp(runtime: Runtime, options: CrewApiOptions = {}): H
     return c.json({ ...result, thread: await snapshot(captain) });
   });
 
+  app.get('/api/crew/:threadId/landing', async (c) => {
+    const id = selection.safeParse(c.req.param('threadId'));
+    if (!id.success) return c.json({ error: 'Invalid worker' }, 400);
+    const input = await body(async () => c.req.query(), landingInput);
+    const { captain, worker } = pair(id.data);
+    c.header('Cache-Control', 'no-store');
+    return c.json(await crew.landingStatus(captain, worker.id, input));
+  });
+
   app.post('/api/crew/:threadId/steer', async (c) => {
     const id = selection.safeParse(c.req.param('threadId'));
     if (!id.success) return c.json({ error: 'Invalid worker' }, 400);
