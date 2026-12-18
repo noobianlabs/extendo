@@ -89,8 +89,8 @@ export function verificationForTurn(events: readonly SessionEvent[], turnId: str
           ? 'cancelled' : 'not-run',
     };
     const measured = proposal ? shellEvidence(evidence, result) : undefined;
-    if (measured) latestChange = event.seq;
-    results.push({ run: measured ?? evidence, seq: event.seq });
+    if (!result.isError || evidence.status === 'unknown' || evidence.status === 'cancelled') latestChange = event.seq;
+    results.push({ run: measured ?? (result.isError ? evidence : { ...evidence, status: 'unknown' }), seq: event.seq });
   }
   const evidence = results.map(({ run, seq }): VerificationEvidence =>
     run.exitCode !== undefined && seq < latestChange ? { ...run, stale: true } : run);

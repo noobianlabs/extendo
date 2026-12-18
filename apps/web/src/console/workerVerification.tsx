@@ -53,8 +53,8 @@ const labels: Record<VerificationEvidence['status'], string> = {
   cancelled: 'Test command cancelled',
   denied: 'Test command denied',
   expired: 'Test approval expired',
-  unknown: 'Test command interrupted · outcome unknown',
-  'not-run': 'Test command not run',
+  unknown: 'Test command outcome unknown',
+  'not-run': 'No test execution recorded',
 };
 
 function RunEvidence({ run }: { run: VerificationEvidence }) {
@@ -65,7 +65,7 @@ function RunEvidence({ run }: { run: VerificationEvidence }) {
     {run.command && <pre className={styles.approvalAsk} dir="ltr" data-verification-command><code>{run.command}</code></pre>}
     <p className={styles.approvalAsk}>Working directory: <code><bdi dir="ltr">{run.cwd}</bdi></code></p>
     {run.exitCode !== undefined && <p className={styles.approvalAsk}>Exit code: <code>{run.exitCode ?? 'none'}</code></p>}
-    {run.stale && <p className={styles.approvalAsk}>The worker changed files or ran another command after this result.</p>}
+    {run.stale && <p className={styles.approvalAsk}>The worker changed files or attempted another command after this result.</p>}
     {(['stdout', 'stderr'] as const).map((stream) => run[stream] !== undefined
       ? <details key={stream}>
         <summary><code>{stream}</code>{run[stream] === '' ? ' · empty' : ''}</summary>
