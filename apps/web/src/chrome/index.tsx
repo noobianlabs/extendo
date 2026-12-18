@@ -96,13 +96,17 @@ function useDrawerFocus(
   opener: RefObject<HTMLButtonElement | null>,
 ) {
   const previouslyOpen = useRef(false);
+  const trigger = useRef<HTMLButtonElement | null>(null);
   useLayoutEffect(() => {
     if (open && !previouslyOpen.current && initial.current) {
+      trigger.current = document.activeElement instanceof HTMLButtonElement ? document.activeElement : null;
       const node = initial.current;
       (node.matches('button') ? node : drawerFocusables(node)[0] ?? node).focus({ preventScroll: true });
     }
     if (!open && previouslyOpen.current && !document.activeElement?.closest('dialog[open]')) {
-      opener.current?.focus({ preventScroll: true });
+      const target = trigger.current?.isConnected && !trigger.current.disabled ? trigger.current : opener.current;
+      target?.focus({ preventScroll: true });
+      trigger.current = null;
     }
     previouslyOpen.current = open;
   }, [open, initial, opener]);
@@ -695,7 +699,7 @@ export function Shell({
             type="button"
             ref={navOpener}
             title="Open navigation"
-            aria-label={'Open navigation' + countLabel}
+            aria-label={waiting ? 'Open board' + countLabel : 'Open navigation'}
             aria-expanded={navModal}
             aria-controls={sidebarId}
             onClick={() => setMobileNavOpen(true)}

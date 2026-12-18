@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { ApprovalDecision, ApprovalRequest, CrewMember, VerificationEvidence } from '@extendo/contracts';
 import styles from './console.module.css';
 
@@ -8,8 +8,18 @@ function TestApproval({ approval, title, connected, onApproval }: {
   approval: ApprovalRequest; title: string; connected: boolean; onApproval: Answer;
 }) {
   const lock = useRef(false);
+  const actions = useRef<HTMLDivElement>(null);
   const [state, setState] = useState<'waiting' | 'answering' | 'answered'>('waiting');
   const [error, setError] = useState<string>();
+  useLayoutEffect(() => {
+    const controls = actions.current;
+    if (!controls || !connected || state !== 'waiting') return;
+    return () => {
+      if (controls.contains(document.activeElement)) {
+        controls.closest<HTMLElement>('[role="tabpanel"]')?.focus({ preventScroll: true });
+      }
+    };
+  }, [connected, state]);
   const input = approval.call.input;
   if (!input || typeof input !== 'object' || Array.isArray(input) || typeof input.command !== 'string' || !approval.cwd) return null;
 
@@ -36,7 +46,7 @@ function TestApproval({ approval, title, connected, onApproval }: {
     {typeof input.timeoutMs === 'number' && <p className={styles.approvalAsk}>Timeout: <code>{input.timeoutMs} ms</code></p>}
     <p className={styles.approvalAsk}>Allow once runs this request as your user. Test code is not sandboxed. Denying runs nothing.</p>
     {state === 'answered' ? <p className={styles.approvalAsk} role="status">Decision recorded</p>
-      : <div className={styles.approvalActions}>
+      : <div ref={actions} className={styles.approvalActions}>
         <button className={styles.allowButton} type="button" disabled={!connected || state !== 'waiting'} onClick={() => void answer('allow')}>Allow once</button>
         <button className={styles.crewAction} type="button" disabled={!connected || state !== 'waiting'} onClick={() => void answer('deny')}>Deny</button>
       </div>}

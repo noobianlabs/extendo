@@ -69,12 +69,12 @@ async function until(read, describe) {
   }
 }
 
-async function crew(page, app) {
+async function crew(page, app, boardName = /open navigation|show navigation|show threads|open board/i) {
   await page.goto(app.url);
   const captain = page.getByRole('button', { name: new RegExp(captainTitle) });
   if (!await captain.isVisible() && page.viewportSize().width <= 760) {
-    const toggle = page.getByRole('button', { name: /open navigation|show navigation|show threads|open board/i });
-    await toggle.click();
+    const toggle = page.getByRole('button', { name: boardName });
+    await toggle.press('Enter');
   }
   await captain.click();
   return openCrew(page);
@@ -82,8 +82,8 @@ async function crew(page, app) {
 
 async function openCrew(page) {
   const tab = page.getByRole('tab', { name: 'Crew' });
-  if (!await tab.isVisible()) await page.getByRole('button', { name: /show (workspace panel|inspector)/i }).click();
-  await tab.click();
+  if (!await tab.isVisible()) await page.getByRole('button', { name: /show (workspace panel|inspector)/i }).press('Enter');
+  await tab.press('Enter');
   return page.getByRole('tabpanel', { name: 'Crew' });
 }
 
@@ -168,6 +168,7 @@ setTimeout(() => {
   assert.deepEqual(captain.crew, []);
   const composer = page.getByRole('textbox', { name: 'Message', exact: true });
   await composer.fill('Make a worker check the answer.');
+  await page.locator('button[aria-label="Send message"]:enabled').waitFor();
   await composer.press('Enter');
   await page.getByRole('button', { name: /^(Allow|Allow once)$/ }).click();
 
@@ -234,8 +235,7 @@ setTimeout(() => {
   await phonePanel.getByText('Test command denied', { exact: true }).waitFor();
   assert.equal(await phone.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await shot(phone.page, 'worker-verification-06-phone-light-denied');
-  assert.deepEqual(phone.problems, []);
-  await phone.context.close();
+  await phone.page.keyboard.press('Escape');
 
   const waiting = async (except) => until(async () => {
     const current = (await workerSnapshot())?.approval;
@@ -243,12 +243,22 @@ setTimeout(() => {
   }, 'worker shell approval');
   await request(app, `/api/crew/${awaiting.threadId}/steer`, { text: denial });
   const prior = await waiting();
+  const reason = phone.page.getByRole('button', { name: `${workerTitle} · shell` });
+  await reason.press('Enter');
+  await phonePanel.locator(`[data-approval-request="${prior.requestId}"]`).getByRole('button', { name: 'Deny' }).focus();
   const interrupt = await request(app, `/api/crew/${awaiting.threadId}/steer`, { text: denial, mode: 'interrupt' });
   assert.equal(interrupt.delivered, 'interrupt');
   const replacement = await waiting(prior.requestId);
   assert.notEqual(replacement.turnId, prior.turnId);
   const late = await rpc(app, 'answer-approval', { sessionId: awaiting.sessionId, requestId: prior.requestId, decision: 'allow' });
   assert.deepEqual(late.result, { accepted: false });
+  await phonePanel.locator(`[data-approval-request="${replacement.requestId}"]`).waitFor();
+  assert.ok(await phonePanel.evaluate((el) => el.contains(document.activeElement)), 'focus after a superseded decision');
+  await phone.page.keyboard.press('Escape');
+  await phonePanel.waitFor({ state: 'hidden' });
+  assert.ok(await reason.evaluate((el) => el === document.activeElement), 'return to the decision opener');
+  assert.deepEqual(phone.problems, []);
+  await phone.context.close();
   await row().locator(`[data-approval-request="${replacement.requestId}"]`).getByRole('button', { name: 'Deny' }).click();
   await until(async () => (await workerSnapshot())?.latestSettledTurn?.turnId === replacement.turnId, 'replacement turn settlement');
 
@@ -273,6 +283,57 @@ setTimeout(() => {
   await until(async () => (await workerSnapshot())?.latestSettledTurn?.turnId === claim.turnId, 'claim-only turn settlement');
   await row().getByText('No test command recorded for this turn.').waitFor();
   assert.equal(await row().getByText('Command exited 0', { exact: true }).count(), 0);
+
+  for (const theme of ['light', 'dark']) for (const width of [375, 760, 1100, 1440]) {
+    const label = `focus-${width}-${theme}`;
+    const { context, page: view, problems } = await session(browser, { width, height: width <= 760 ? 812 : 900, theme });
+    await view.emulateMedia({ reducedMotion: 'reduce' });
+    view.setDefaultTimeout(10_000);
+    const calls = [];
+    view.on('websocket', (socket) => socket.on('framesent', ({ payload }) => {
+      const { method } = JSON.parse(payload);
+      if (method === 'answer-approval' || method === 'cancel') calls.push(method);
+    }));
+    await request(app, `/api/crew/${awaiting.threadId}/steer`, { text: brief });
+    const pending = await waiting();
+    const crewPanel = await crew(view, app, /^Open board, 1 waiting on you$/);
+    const sheet = view.getByRole('dialog', { name: 'Workspace panel' });
+    assert.equal(await sheet.isVisible(), width <= 1100, label);
+    const allow = crewPanel.locator(`[data-approval-request="${pending.requestId}"]`).getByRole('button', { name: 'Allow once' });
+    const otherRequest = row().locator(`[data-approval-request="${pending.requestId}"]`);
+    await otherRequest.waitFor();
+    const otherControl = row().getByRole('button', { name: 'Review change' });
+    await otherControl.focus();
+    await allow.and(view.locator(':enabled')).focus();
+    assert.ok(await allow.evaluate((el) => el === document.activeElement), `${label}: Allow once focused`);
+    await shot(view, `${label}-pending`);
+    await view.keyboard.press('Enter');
+    await allow.waitFor({ state: 'detached' });
+    await crewPanel.getByText('Running tests…', { exact: true }).waitFor();
+    assert.ok(await crewPanel.evaluate((el) => el.contains(document.activeElement)), `${label}: focus in Crew`);
+    await otherRequest.waitFor({ state: 'detached' });
+    assert.ok(await otherControl.evaluate((el) => el === document.activeElement), `${label}: no focus theft`);
+    await shot(view, `${label}-answered`);
+    await view.keyboard.press('Escape');
+    if (width <= 1100) {
+      await sheet.waitFor({ state: 'hidden' });
+      await view.locator('.extendo-chrome-rail').waitFor({ state: 'hidden' });
+      const opener = view.getByRole('button', { name: 'Show workspace panel' });
+      assert.ok(await opener.evaluate((el) => el === document.activeElement), `${label}: opener focused`);
+    } else {
+      assert.ok(await crewPanel.isVisible(), `${label}: docked panel stays open`);
+    }
+    await shot(view, `${label}-escape`);
+    const settled = await until(async () => {
+      const turn = (await workerSnapshot())?.latestSettledTurn;
+      return turn?.turnId === pending.turnId ? turn : null;
+    }, `${label}: worker settlement`);
+    assert.equal(settled.verification[0].status, 'passed', label);
+    assert.deepEqual(calls, ['answer-approval'], label);
+    assert.deepEqual(problems, []);
+    console.log(label, pending.turnId, width <= 1100 ? 'returned to opener' : 'docked', calls);
+    await context.close();
+  }
   assert.equal(readFileSync(join(repo, 'answer.txt'), 'utf8'), '41\n');
   assert.equal(git('rev-parse', 'HEAD'), base);
   assert.equal(git('status', '--porcelain'), '');
