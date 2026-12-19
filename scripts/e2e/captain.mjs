@@ -18,12 +18,23 @@ git('config', 'user.name', 'Extendo Test');
 git('commit', '-q', '--allow-empty', '-m', 'Initial commit');
 const initial = git('rev-parse', 'HEAD');
 const calls = [];
+const anthropicCalls = [];
 const release = Promise.withResolvers();
 const model = 'local-scripted';
 const endpoint = createServer(async (request, response) => {
   let raw = '';
   for await (const chunk of request) raw += chunk;
   const input = JSON.parse(raw);
+  if (request.url === '/v1/messages') {
+    anthropicCalls.push(input);
+    response.setHeader('Content-Type', 'text/event-stream');
+    const frames = [
+      { type: 'content_block_start', index: 0, content_block: { type: 'text', text: 'Read complete.' } },
+      { type: 'message_stop' },
+    ];
+    response.end(frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join(''));
+    return;
+  }
   if (!input.stream) {
     response.setHeader('Content-Type', 'application/json');
     response.end(JSON.stringify({ model, choices: [{ message: { role: 'assistant', content: 'pong' } }] }));
@@ -41,6 +52,7 @@ const url = `http://127.0.0.1:${endpoint.address().port}/v1`;
 const server = await startServer({
   dataDir: join(directory, 'workspace'), port: 0, seed: false, webRoot: join(root, 'apps/web/dist'),
   env: { OPENAI_BASE_URL: url, OPENAI_MODEL: model, OPENAI_API_KEY: 'local-fixture-only' },
+  fetch: (target, init) => fetch(target === 'https://api.anthropic.com/v1/messages' ? `${url}/messages` : target, init),
   codex: {
     info: () => ({ id: 'codex', name: 'Codex CLI', model: 'CLI default', configured: true, workerOnly: true }),
     test: async () => ({ ok: true, latencyMs: 0 }),
@@ -207,6 +219,7 @@ try {
 
   const standalone = workspace.threads().find(({ role }) => role === 'standalone');
   server.runtime.providerConfig.save('deepseek', { apiKey: 'local-fixture-only', baseUrl: url, model: 'other-local-model' });
+  server.runtime.providerConfig.save('anthropic', { apiKey: 'local-fixture-only', model: 'local-anthropic' });
   await page.reload();
   await page.locator(`[data-thread-row="${standalone.id}"]`).click();
   await page.getByRole('button', { name: /^Settings · OpenAI compatible$/ }).click();
@@ -231,9 +244,28 @@ try {
   assert.equal(workspace.thread(standalone.id).provider, 'deepseek');
   assert.equal(server.runtime.settings().provider, 'codex');
   await shot(page, '10-chat-after-saving-codex-default');
+  await picker.getByRole('button', { name: /DeepSeek/ }).click();
+  await modelMenu.getByRole('menuitemradio', { name: /OpenAI compatible/ }).click();
   await button(page, 'New captain').first().click();
   await dialog.getByText('Codex CLI · CLI default', { exact: true }).waitFor();
   console.log('Saving the Codex default leaves a regular API thread usable and keeps its model picker.');
+  await button(dialog, 'Settings → Providers').click();
+  await dialog.getByLabel('Provider', { exact: true }).selectOption('anthropic');
+  await button(dialog, 'Save settings').click();
+  await dialog.getByText('Anthropic · local-anthropic', { exact: false }).waitFor();
+  await button(dialog, 'Cancel').click();
+  await dialog.waitFor({ state: 'hidden' });
+  await composer.fill('Send with Anthropic after leaving captain setup');
+  await composer.press('Enter');
+  await page.getByText('Read complete.', { exact: true }).nth(2).waitFor();
+  assert.equal(anthropicCalls.length, 1, 'the stale OpenAI override must not receive the message');
+  assert.equal(anthropicCalls[0].model, 'local-anthropic');
+  assert.equal(anthropicCalls[0].messages.at(-1).content[0].text, 'Send with Anthropic after leaving captain setup');
+  assert.equal(workspace.thread(standalone.id).provider, 'anthropic');
+  await picker.getByRole('button', { name: /Anthropic.*local-anthropic/ }).click();
+  assert.equal(await modelMenu.getByRole('menuitemradio', { name: /Anthropic/ }).getAttribute('aria-checked'), 'true');
+  await shot(page, '11-chat-after-captain-settings');
+  console.log('Saving Anthropic from captain setup replaces the stale regular-thread override.');
 } catch (error) {
   await shot(page, 'failure');
   throw error;

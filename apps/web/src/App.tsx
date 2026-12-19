@@ -288,7 +288,7 @@ export function App() {
   const saveSettings = async (settings: Settings) => {
     const saved = await api<Settings>('/settings', json('PUT', settings));
     setData((current) => ({ ...current, settings: saved }));
-    if (!captain && !data.providers.some(({ id, workerOnly }) => id === saved.provider && workerOnly)) setForcedProvider(saved);
+    if (!data.providers.some(({ id, workerOnly }) => id === saved.provider && workerOnly)) setForcedProvider(saved);
   };
   const updateProviders = (providers: ProviderInfo[]) => {
     setData((current) => ({ ...current, providers }));
