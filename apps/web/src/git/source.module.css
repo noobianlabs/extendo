@@ -108,6 +108,8 @@
 
 .subject {
   flex: 1 1 auto;
+  font: var(--type-caption);
+  letter-spacing: var(--track-caption);
   min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -127,6 +129,8 @@
   min-inline-size: 0;
   overflow: hidden;
   color: var(--muted-1);
+  direction: rtl;
+  text-align: left;
   font: var(--type-mono);
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -198,7 +202,7 @@
 }
 
 .rowWrap[data-expanded="true"] {
-  background: var(--secondary);
+  background: var(--surface-selected);
 }
 
 .row {
@@ -207,7 +211,8 @@
   align-items: center;
   gap: var(--space-2);
   min-inline-size: 0;
-  padding: 5px var(--space-2) 5px var(--space-4);
+  min-block-size: var(--control-height);
+  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-4);
   border: 0;
   background: transparent;
   color: var(--text);
@@ -227,15 +232,15 @@
 
 .change[data-change="added"],
 .change[data-change="untracked"] {
-  color: var(--success);
+  color: var(--success-text);
 }
 
 .change[data-change="deleted"] {
-  color: var(--destructive);
+  color: var(--destructive-text);
 }
 
 .change[data-change="conflict"] {
-  color: var(--destructive);
+  color: var(--destructive-text);
 }
 
 .path {
@@ -252,13 +257,20 @@
   flex: 0 1 auto;
   min-inline-size: 0;
   overflow: hidden;
+  direction: rtl;
   color: var(--muted-2);
   text-overflow: ellipsis;
 }
 
 .name {
   flex: none;
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
+
+.parent::after, .worktreePath::after { content: "\200e"; }
+.worktreePath::before { content: "\200e"; }
 
 .blocked {
   display: inline-flex;
@@ -281,16 +293,16 @@
 }
 
 .added {
-  color: var(--success);
+  color: var(--success-text);
 }
 
 .removed {
-  color: var(--destructive);
+  color: var(--destructive-text);
 }
 
 .chevron {
   flex: none;
-  color: var(--muted-3);
+  color: var(--muted-2);
   transition: transform var(--dur-2) var(--ease-out);
 }
 
@@ -314,18 +326,19 @@
   cursor: pointer;
 }
 
-.toggle:hover:not(:disabled) {
+.rowWrap:not([data-expanded="true"]) .toggle:hover:not(:disabled) {
   background: var(--secondary);
   color: var(--text);
 }
 
 .toggle:disabled {
-  color: var(--muted-3);
+  color: var(--muted-2);
   cursor: default;
 }
 
 .diff {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2);
   padding: 0 var(--space-4) var(--space-3);
 }
@@ -352,7 +365,7 @@
 }
 
 .textButton:disabled {
-  color: var(--muted-3);
+  color: var(--muted-2);
   cursor: default;
 }
 
@@ -376,7 +389,7 @@
 }
 
 .icon:disabled {
-  color: var(--muted-3);
+  color: var(--muted-2);
   cursor: default;
 }
 
@@ -414,7 +427,7 @@
   border: 0;
   border-radius: var(--radius);
   background: var(--inset);
-  box-shadow: var(--sh-inset);
+  box-shadow: var(--sh-field);
   color: var(--text);
   font: var(--type-body);
   letter-spacing: var(--track-body);
@@ -425,14 +438,14 @@
 }
 
 .input:disabled {
-  color: var(--muted-3);
+  color: var(--muted-2);
 }
 
 .commitButton {
   flex: none;
   min-block-size: var(--control-height);
   padding: 0 var(--space-3);
-  border: var(--hairline) solid var(--accent-line);
+  border: var(--hairline) solid var(--accent);
   border-radius: var(--radius);
   background: transparent;
   color: var(--accent);
@@ -448,7 +461,7 @@
 
 .commitButton:disabled {
   border-color: var(--border-2);
-  color: var(--muted-3);
+  color: var(--muted-2);
   cursor: default;
 }
 
@@ -464,7 +477,7 @@
   align-items: center;
   min-block-size: var(--control-height);
   padding: 0 var(--space-3);
-  border: var(--hairline) solid var(--border-3);
+  border: var(--hairline) solid var(--control-border);
   border-radius: var(--radius);
   background: transparent;
   color: var(--text);
@@ -480,7 +493,7 @@
 
 .action:disabled {
   border-color: var(--border-1);
-  color: var(--muted-3);
+  color: var(--muted-2);
   cursor: default;
 }
 
@@ -501,11 +514,11 @@
 }
 
 .danger:hover:not(:disabled) {
-  color: var(--destructive);
+  color: var(--destructive-text);
 }
 
 .danger:disabled {
-  color: var(--muted-3);
+  color: var(--muted-2);
   cursor: default;
 }
 
@@ -533,7 +546,7 @@
 }
 
 .report[data-tone="bad"] {
-  color: var(--destructive);
+  color: var(--destructive-text);
 }
 
 .report a {

@@ -7,8 +7,8 @@ export function projectMessages(events: readonly SessionEvent[]): Message[] {
   for (const event of events) {
     switch (event.type) {
       case 'user/message': {
-        const { messageId: id, turnId, content } = event.data;
-        messages.push({ role: 'user', id, turnId, content });
+        const { messageId: id, turnId, content, author } = event.data;
+        messages.push({ role: 'user', id, turnId, content, ...(author ? { author } : {}) });
         break;
       }
       case 'assistant/message': {

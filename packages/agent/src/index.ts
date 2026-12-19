@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
-import type { AgentStatus, ApprovalDecision, ApprovalRequest, Command, Ctx, JsonValue, ModelRequest, ModelUsage, Plugin, Provider, Registry, Session, SessionEventInput, StepRef, Tool, ToolCall, ToolCtx, ToolResult, TurnOutcome } from '@extendo/contracts';
+import type { AgentStatus, ApprovalDecision, ApprovalRequest, Command, Ctx, InputAuthor, JsonValue, ModelRequest, ModelUsage, Plugin, Provider, Registry, Session, SessionEventInput, StepRef, Tool, ToolCall, ToolCtx, ToolResult, TurnOutcome } from '@extendo/contracts';
 import { createRegistry } from '@extendo/kernel';
 import { projectModelMessages, type SessionStore } from '@extendo/session';
 import { z } from 'zod';
@@ -23,7 +23,9 @@ export interface TurnHandle {
 export interface SendOptions {
   provider: string;
   model: string;
+  author?: InputAuthor;
   interactive?: boolean;
+  approveOnce?: (call: ToolCall, context: ToolCtx) => boolean;
   /**
    * Answers an approval without a person. Delegated work runs unattended, so a worker's turn
    * supplies a policy that approves only what its own worktree confines. Returning true allows the
@@ -35,6 +37,7 @@ export interface SendOptions {
 export interface AgentOptions {
   maxSteps?: number;
   contextChars?: number;
+  oneShotApprovalMs?: number;
 }
 
 interface RunningTurn {
@@ -42,7 +45,13 @@ interface RunningTurn {
   done: Promise<TurnResult>;
 }
 
-type PendingApproval = { request: ApprovalRequest; resolve(decision: ApprovalDecision): void };
+type ApprovalResolution = ApprovalDecision | 'expired';
+type PendingApproval = {
+  request: ApprovalRequest;
+  deadline?: number;
+  resolve(decision: ApprovalResolution): void;
+};
+type SteeredInput = { content: string; author?: InputAuthor };
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -76,7 +85,7 @@ export interface AgentRuntime {
   approvals(sessionId: string): ApprovalRequest[];
   answer(sessionId: string, requestId: string, decision: ApprovalDecision): boolean;
   /** Delivers input to the running turn at its next step. Returns false when no turn is running. */
-  steer(sessionId: string, input: string): boolean;
+  steer(sessionId: string, input: string, author?: InputAuthor): boolean;
   /**
    * Ends the running turn and starts one with `input` after it settles. The cancelled turn keeps its
    * own `turn/end` outcome, so its partial work is never mistaken for a completed turn. Resolves once
@@ -93,7 +102,7 @@ export class Agent implements AgentRuntime {
   private readonly outcomes = new Map<string, AgentStatus>();
   private readonly pending = new Map<string, PendingApproval>();
   private readonly remembered = new Map<string, Set<string>>();
-  private readonly steers = new Map<string, string[]>();
+  private readonly steers = new Map<string, SteeredInput[]>();
   private readonly queued = new Map<string, { input: string; options: SendOptions }>();
 
   constructor(private readonly ctx: Ctx, private readonly sessions: SessionStore, private readonly options: AgentOptions = {}) {}
@@ -108,7 +117,8 @@ export class Agent implements AgentRuntime {
     this.sessions.resume(sessionId);
     const turnId = randomUUID();
     const controller = new AbortController();
-    const done = setImmediate().then(() => this.run(session, input, options, provider, turnId, controller.signal));
+    const admitted = { ...options };
+    const done = setImmediate().then(() => this.run(session, input, admitted, provider, turnId, controller.signal));
     this.outcomes.delete(sessionId);
     this.turns.set(sessionId, { controller, done });
     return { turnId, done };
@@ -126,21 +136,26 @@ export class Agent implements AgentRuntime {
   }
 
   approvals(sessionId: string): ApprovalRequest[] {
-    return [...this.pending.values()].flatMap(({ request }) => request.sessionId === sessionId ? [request] : []);
+    return [...this.pending.values()].flatMap(({ request }) => request.sessionId === sessionId ? [structuredClone(request)] : []);
   }
 
   answer(sessionId: string, requestId: string, decision: ApprovalDecision): boolean {
     const pending = this.pending.get(requestId);
     if (!pending || pending.request.sessionId !== sessionId) return false;
+    if (pending.deadline !== undefined && Date.now() >= pending.deadline) {
+      pending.resolve('expired');
+      return false;
+    }
+    if (pending.request.oneShot && decision === 'always') return false;
     pending.resolve(decision);
     this.ctx.emit('tool/approval-answered', { sessionId, requestId, decision });
     return true;
   }
 
-  steer(sessionId: string, input: string): boolean {
+  steer(sessionId: string, input: string, author?: InputAuthor): boolean {
     if (!this.turns.has(sessionId) || !input.trim()) return false;
     const pending = this.steers.get(sessionId) ?? [];
-    pending.push(input.trim());
+    pending.push({ content: input.trim(), author });
     this.steers.set(sessionId, pending);
     return true;
   }
@@ -148,18 +163,19 @@ export class Agent implements AgentRuntime {
   async interrupt(sessionId: string, input: string, options: SendOptions): Promise<TurnHandle> {
     const turn = this.turns.get(sessionId);
     if (!turn) return this.start(sessionId, input, options);
+    const admitted = { ...options };
     this.cancel(sessionId);
     await turn.done;
-    return this.start(sessionId, input, options);
+    return this.start(sessionId, input, admitted);
   }
 
   queue(sessionId: string, input: string, options: SendOptions): boolean {
     if (!input.trim() || this.queued.has(sessionId)) return false;
-    this.queued.set(sessionId, { input: input.trim(), options });
+    this.queued.set(sessionId, { input: input.trim(), options: { ...options } });
     return true;
   }
 
-  private takeSteers(sessionId: string): string[] {
+  private takeSteers(sessionId: string): SteeredInput[] {
     const pending = this.steers.get(sessionId);
     if (!pending?.length) return [];
     this.steers.delete(sessionId);
@@ -189,64 +205,88 @@ export class Agent implements AgentRuntime {
     this.ctx.emit('agent/status', { sessionId, status });
   }
 
-  private async approval(call: ToolCall, context: ToolCtx, interactive: boolean): Promise<boolean> {
-    const { sessionId, turnId, stepId, signal, ctx } = context;
+  private async approval(call: ToolCall, context: ToolCtx, oneShot: boolean): Promise<ToolResult['approval']> {
+    const { sessionId, turnId, stepId, signal, ctx, cwd, interactive } = context;
     const key = JSON.stringify([call.name, call.input]);
-    if (!interactive) return false;
-    if (this.remembered.get(sessionId)?.has(key)) return true;
+    if (!oneShot && !interactive) return 'not-approved';
+    if (!oneShot && this.remembered.get(sessionId)?.has(key)) return;
     signal.throwIfAborted();
-    const request: ApprovalRequest = { requestId: randomUUID(), sessionId, turnId, stepId, call };
-    const decision = await new Promise<ApprovalDecision>((resolve, reject) => {
-      const abort = () => {
+    const deadline = oneShot ? Date.now() + (this.options.oneShotApprovalMs ?? 5 * 60_000) : undefined;
+    const request: ApprovalRequest = {
+      requestId: randomUUID(), sessionId, turnId, stepId, call: structuredClone(call), cwd,
+      ...(deadline === undefined ? {} : { oneShot: true, expiresAt: new Date(deadline).toISOString() }),
+    };
+    const decision = await new Promise<ApprovalResolution>((resolve, reject) => {
+      let timeout: NodeJS.Timeout | undefined;
+      const cleanup = () => {
         this.pending.delete(request.requestId);
+        signal.removeEventListener('abort', abort);
+        clearTimeout(timeout);
+      };
+      const abort = () => {
+        cleanup();
         reject(signal.reason);
       };
+      const settle = (value: ApprovalResolution) => {
+        cleanup();
+        resolve(value);
+      };
       signal.addEventListener('abort', abort, { once: true });
-      this.pending.set(request.requestId, {
-        request,
-        resolve: (value) => {
-          this.pending.delete(request.requestId);
-          signal.removeEventListener('abort', abort);
-          resolve(value);
-        },
-      });
+      this.pending.set(request.requestId, { request, deadline, resolve: settle });
+      if (deadline !== undefined) {
+        timeout = setTimeout(() => settle('expired'), Math.max(0, deadline - Date.now()));
+      }
       this.setStatus(sessionId, 'waiting');
-      if (!signal.aborted) ctx.emit('tool/approval', request);
+      if (!signal.aborted && this.pending.has(request.requestId)) ctx.emit('tool/approval', structuredClone(request));
     });
     signal.throwIfAborted();
     this.setStatus(sessionId, 'working');
-    if (decision === 'always') {
+    if (!oneShot && decision === 'always') {
       const approvals = this.remembered.get(sessionId) ?? new Set();
       approvals.add(key);
       this.remembered.set(sessionId, approvals);
     }
-    return decision !== 'deny';
+    if (decision === 'deny') return 'denied';
+    if (decision === 'expired') return 'expired';
   }
 
-  private async runTool(call: ToolCall, context: ToolCtx, tools: Map<string, Tool>, interactive: boolean, approve?: SendOptions['approve']): Promise<ToolResult> {
+  private async runTool(call: ToolCall, context: ToolCtx, tools: Map<string, Tool>, options: SendOptions): Promise<ToolResult> {
     const { ctx, signal } = context;
     let result: ToolResult;
     try {
       signal.throwIfAborted();
-      const prepared = await ctx.waterfall('tools/pre-execute', { call: structuredClone(call), context });
+      const prepared = await ctx.waterfall('tools/pre-execute', { call: structuredClone(call), context: { ...context } });
       signal.throwIfAborted();
-      const offered = prepared.call;
+      const offered = structuredClone(prepared.call);
+      offered.id = call.id;
       const tool = tools.get(offered.name);
       if (prepared.denied) result = failCall(call, prepared.denied);
       else if (!tool) result = failCall(call, `Unknown tool: ${offered.name}`);
       else {
-        const input = await tool.input.safeParseAsync(offered.input);
+        const input = await tool.input.safeParseAsync(structuredClone(offered.input));
         signal.throwIfAborted();
         if (!input.success) result = failCall(call, 'Invalid tool input: ' + input.error.issues.map(({ path, message }) => `${path.join('.')}: ${message}`).join('; '));
-        else if ((tool.needsApproval ?? !tool.readOnly) && !(approve?.(offered, context) ?? false) && !await this.approval(offered, context, interactive)) result = failCall(call, 'Tool execution was not approved');
         else {
-          const approved = JSON.stringify(offered);
-          const executed = await ctx.waterfall('tools/execute', { call: structuredClone(offered), context }, async (value) => {
-            signal.throwIfAborted();
-            if (JSON.stringify(value.call) !== approved) throw new Error('Tool call changed after validation; change it in tools/pre-execute instead');
-            return { ...value, result: { callId: call.id, name: call.name, output: toJson(await tool.execute(input.data, context)), isError: false } };
-          });
-          result = executed.result ?? failCall(call, 'No tool result was supplied');
+          const proposal = tool.approval === 'once' || options.approveOnce ? { ...offered, input: toJson(input.data) } : undefined;
+          const oneShot = proposal && (tool.approval === 'once' || options.approveOnce?.(structuredClone(proposal), { ...context }));
+          const refusal = oneShot && proposal ? await this.approval(proposal, context, true)
+            : (tool.needsApproval ?? !tool.readOnly) && !options.approve?.(structuredClone(offered), { ...context })
+              ? await this.approval(offered, context, false) : undefined;
+          if (refusal) {
+            result = { ...failCall(call, refusal === 'expired' ? 'Tool approval expired' : 'Tool execution was not approved'), approval: refusal };
+          } else {
+            const approved = JSON.stringify(offered);
+            const approvedInput = oneShot && proposal ? JSON.stringify(proposal.input) : undefined;
+            const executed = await ctx.waterfall('tools/execute', { call: structuredClone(offered), context: { ...context } }, async (value) => {
+              signal.throwIfAborted();
+              if (JSON.stringify(value.call) !== approved || value.context.cwd !== context.cwd ||
+                (approvedInput !== undefined && JSON.stringify(toJson(input.data)) !== approvedInput)) {
+                throw new Error('Tool call changed after validation; change it in tools/pre-execute instead');
+              }
+              return { ...value, result: { callId: call.id, name: call.name, output: toJson(await tool.execute(input.data, context)), isError: false } };
+            });
+            result = executed.result ?? failCall(call, 'No tool result was supplied');
+          }
         }
       }
     } catch (error) {
@@ -256,7 +296,7 @@ export class Agent implements AgentRuntime {
     signal.throwIfAborted();
     try {
       const post = await ctx.waterfall('tools/post-execute', { call, context, result });
-      return { ...post.result, callId: call.id, name: call.name };
+      return { ...post.result, callId: call.id, name: call.name, approval: result.approval };
     } catch (error) {
       signal.throwIfAborted();
       return failCall(call, errorMessage(error));
@@ -281,8 +321,10 @@ export class Agent implements AgentRuntime {
         const ref: StepRef = { turnId, stepId };
         const messageId = randomUUID();
         const currentInput = index === 0 ? input : undefined;
-        for (const steered of this.takeSteers(sessionId)) {
-          add({ type: 'user/message', data: { turnId, messageId: randomUUID(), content: steered } });
+        if (index > 0) {
+          for (const steered of this.takeSteers(sessionId)) {
+            add({ type: 'user/message', data: { turnId, messageId: randomUUID(), ...steered } });
+          }
         }
         const tools = new Map(ctx.get<Registry<Tool>>('tools').list().map((tool) => [tool.name, tool]));
         const system = (await Promise.all(ctx.get<Registry<SystemSection>>('system').list().map((section) => section.text({ session, ...ref })))).filter((text) => text.trim());
@@ -312,7 +354,7 @@ export class Agent implements AgentRuntime {
           const prepared = await ctx.waterfall('agent/request', { provider, request });
           signal.throwIfAborted();
           if (history.compaction) add({ type: 'context/compacted', data: history.compaction });
-          if (pre.input !== undefined) add({ type: 'user/message', data: { turnId, messageId: randomUUID(), content: pre.input } });
+          if (pre.input !== undefined) add({ type: 'user/message', data: { turnId, messageId: randomUUID(), content: pre.input, author: currentInput === undefined ? undefined : options.author } });
           const streaming = await ctx.waterfall('llm/stream', {
             request: prepared.request,
             chunks: prepared.provider.stream(prepared.request),
@@ -349,7 +391,7 @@ export class Agent implements AgentRuntime {
           for (const [id, call] of calls) unsettled.set(id, call);
           const context: ToolCtx = { ctx, ...ref, sessionId, provider: provider.id, model: options.model, interactive: Boolean(options.interactive), cwd: session.cwd, signal };
           for (const call of calls.values()) {
-            const toolResult = await this.runTool(call, context, tools, options.interactive ?? false, options.approve);
+            const toolResult = await this.runTool(call, context, tools, options);
             add({ type: 'tool/result', data: { ...ref, result: toolResult } });
             unsettled.delete(call.id);
           }
@@ -376,6 +418,7 @@ export class Agent implements AgentRuntime {
       return result;
     } finally {
       this.turns.delete(sessionId);
+      this.steers.delete(sessionId);
       this.setStatus(sessionId, result.outcome === 'failed' ? 'failed' : 'idle');
       ctx.dispose();
       if (result.outcome === 'cancelled') this.queued.delete(sessionId);

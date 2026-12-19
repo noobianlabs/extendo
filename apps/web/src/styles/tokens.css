@@ -4,56 +4,71 @@
 :root {
   color-scheme: light dark;
 
-  --paper: light-dark(#f4f4f5, #0a0a0b);
-  --surface-1: light-dark(#ececee, #111112);
-  --surface-2: light-dark(#e4e4e7, #18181a);
-  --surface-3: light-dark(#dbdbdf, #1f1f22);
-  --surface-4: light-dark(#d0d0d5, #29292c);
+  --canvas: light-dark(oklch(0.96743 0.00133 286.4), oklch(0.14525 0.00213 286.1));
+  --ink: light-dark(oklch(0.21033 0.00586 285.9), oklch(0.94582 0.00133 106.4));
+  --paper: var(--canvas);
+  --surface-1: color-mix(in srgb, var(--ink) 3%, var(--canvas));
+  --surface-2: color-mix(in srgb, var(--ink) 6%, var(--canvas));
+  --surface-3: color-mix(in srgb, var(--ink) 9%, var(--canvas));
+  --surface-4: color-mix(in srgb, var(--ink) 12%, var(--canvas));
+  --surface-recessed: color-mix(in srgb, var(--ink) 6%, transparent);
+  --surface-raised: color-mix(in srgb, var(--ink) 2.5%, transparent);
+  --surface-selected: color-mix(in srgb, var(--ink) 12%, transparent);
+  --sidebar: color-mix(in srgb, var(--ink) 3%, transparent);
+  --state-hover: color-mix(in srgb, var(--ink) 6%, transparent);
+  --surface-scrim: color-mix(in srgb, var(--canvas) 92%, transparent);
 
-  --accent: light-dark(#9c4c0c, #ee9a3c);
-  --accent-fill: light-dark(#9c4c0c, #ee9a3c);
-  --accent-fill-hover: light-dark(#8a4208, #f3a955);
-  --accent-ink: light-dark(#ffffff, #0a0a0b);
+  /* Chromium sRGB minima (light / dark), measured by ock-design.mjs.
+     Text ≥4.5:1, marks ≥3:1. Worst stacks: selected/sidebar (light), accent-soft/inset (dark). */
+  --accent: light-dark(#883f08, #ee9a3c); /* 5.08 / 6.27 */
+  --accent-fill: var(--accent);
+  --accent-fill-hover: light-dark(#763604, #f3a955);
+  --accent-ink: var(--canvas); /* 6.91 / 8.78 on accent-fill */
   --on-accent: var(--accent-ink);
-  --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
-  --accent-line: color-mix(in srgb, var(--accent) 55%, transparent);
+  --accent-soft: light-dark(color-mix(in srgb, var(--accent) 12%, transparent), color-mix(in srgb, var(--accent) 14%, transparent));
+  --accent-line: color-mix(in srgb, var(--accent) 80%, transparent);
 
   --bg: var(--paper);
   --panel: var(--paper);
   --card: var(--surface-1);
   --card-hover: var(--surface-2);
-  --popover: var(--surface-2);
-  --secondary: light-dark(rgba(24, 24, 32, 0.06), rgba(255, 250, 245, 0.07));
-  --section: light-dark(rgba(24, 24, 32, 0.035), rgba(255, 250, 245, 0.035));
-  --popover-hover: var(--secondary);
-  --inset: light-dark(rgba(24, 24, 32, 0.045), rgba(255, 250, 245, 0.04));
+  --popover: var(--canvas);
+  --secondary: var(--state-hover);
+  --section: var(--surface-raised);
+  --popover-hover: var(--state-hover);
+  --inset: var(--surface-recessed);
   --input: var(--inset);
   --button: transparent;
-  --button-hover: var(--secondary);
+  --button-hover: var(--state-hover);
   --fill-strong: var(--surface-4);
-  --overlay: light-dark(rgba(20, 20, 24, 0.32), rgba(0, 0, 0, 0.6));
+  --overlay: var(--surface-scrim);
 
-  --text: light-dark(#18181b, #ededec);
-  --muted-1: light-dark(#55555c, #a3a3a1);
-  --muted-2: light-dark(#65656d, #808088);
-  --muted-3: light-dark(#82828a, #64646c);
-  --icon-muted: var(--muted-2);
+  --text: var(--ink); /* 11.84 / 12.06 */
+  --muted-1: color-mix(in srgb, var(--ink) 80%, var(--canvas)); /* 6.48 / 7.76 */
+  --muted-2: color-mix(in srgb, var(--ink) 70%, var(--canvas)); /* 4.60 / 6.01 */
+  --muted-3: color-mix(in srgb, var(--ink) 52%, var(--canvas)); /* Marks only: 3.10 / 4.49 on surface-2. */
+  --icon-muted: var(--muted-2); /* 4.60 / 6.01 */
 
-  --border-1: light-dark(rgba(24, 24, 32, 0.08), rgba(255, 250, 245, 0.07));
-  --border-2: light-dark(rgba(24, 24, 32, 0.12), rgba(255, 250, 245, 0.11));
-  --border-3: light-dark(rgba(24, 24, 32, 0.18), rgba(255, 250, 245, 0.17));
-  --spine: light-dark(rgba(24, 24, 32, 0.16), rgba(255, 250, 245, 0.15));
+  --border-seam: light-dark(color-mix(in srgb, var(--ink) 9.5%, var(--canvas)), color-mix(in srgb, var(--ink) 11%, var(--canvas)));
+  --border-1: var(--border-seam);
+  --border-2: light-dark(color-mix(in srgb, var(--ink) 14%, var(--canvas)), color-mix(in srgb, var(--ink) 19.4%, var(--canvas)));
+  --border-3: light-dark(color-mix(in srgb, var(--ink) 14.7%, var(--canvas)), color-mix(in srgb, var(--ink) 21%, var(--canvas)));
+  --control-border: color-mix(in srgb, var(--ink) 60%, var(--canvas)); /* 3.30 / 4.54 */
+  --spine: var(--border-2);
 
   --primary: var(--accent-fill);
   --primary-ink: var(--accent);
   --primary-text: var(--accent-ink);
   --primary-soft: var(--accent-soft);
-  --ring: var(--accent);
-  --destructive: light-dark(#a8463f, #c9706a);
-  --destructive-soft: color-mix(in srgb, var(--destructive) 14%, transparent);
-  --success: light-dark(#3d7a52, #73a985);
-  --warning: var(--accent);
-  --warning-fg: var(--accent);
+  --ring: var(--accent); /* 5.08 / 6.27 */
+  --destructive: light-dark(#a8463f, #c9706a); /* 3.88 / 4.04 */
+  --destructive-text: light-dark(#95312d, #e68d87); /* 5.09 / 5.73 */
+  --destructive-soft: light-dark(color-mix(in srgb, var(--destructive) 6%, transparent), color-mix(in srgb, var(--destructive) 8%, transparent));
+  --success: light-dark(#3d7a52, #73a985); /* 3.42 / 5.21 */
+  --success-text: light-dark(#20613e, #83c79a); /* 4.94 / 7.13 */
+  --warning: var(--accent); /* 5.08 / 6.27 */
+  --warning-text: light-dark(#7e3907, #f3a955); /* 5.67 / 7.14 */
+  --warning-fg: var(--warning-text);
   --info: var(--muted-1);
 
   --chart-1: var(--text);
@@ -64,6 +79,7 @@
   --sh-card: inset 0 0 0 var(--hairline) var(--border-2);
   --sh-overlay: 0 0 0 var(--hairline) var(--border-3);
   --sh-inset: inset 0 0 0 var(--hairline) var(--border-1), inset 0 1px 0 var(--border-1);
+  --sh-field: inset 0 0 0 1px var(--control-border);
 
   --font-sans: "Inter Variable", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
   --font-mono: "Geist Mono Variable", "Geist Mono", "GeistMono NF", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
@@ -133,6 +149,20 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
+}
+
+@media (pointer: coarse) {
+  :root { --control-height: var(--row-height); }
+}
+
+@media (max-width: 760px) and (pointer: coarse) {
+  :root {
+    --type-micro: 560 12px/16px var(--font-mono);
+    --type-caption: 450 14px/20px var(--font-sans);
+    --type-mono: 450 14px/20px var(--font-mono);
+    --type-body: 450 15px/22px var(--font-sans);
+    --type-lead: 460 16px/24px var(--font-sans);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

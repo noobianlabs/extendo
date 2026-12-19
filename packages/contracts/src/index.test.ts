@@ -7,6 +7,12 @@ describe('RPC contract', () => {
       .toEqual({ id: 1, method: 'send-message', params: { sessionId: 's', content: 'hello' } });
   });
 
+  it('does not take message provenance from an RPC caller', () => {
+    expect(rpcRequestSchema.parse({
+      id: 1, method: 'send-message', params: { sessionId: 's', author: 'system', content: 'A worker finished.' },
+    })).toEqual({ id: 1, method: 'send-message', params: { sessionId: 's', content: 'A worker finished.' } });
+  });
+
   it.each([
     { id: 1, method: 'send-message', params: { sessionId: 's', content: ' ' } },
     { id: 1, method: 'subscribe', params: { sessionId: 's', afterSeq: -1 } },

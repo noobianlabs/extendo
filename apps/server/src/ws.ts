@@ -1,21 +1,26 @@
 import type { IncomingMessage, Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
-import { rpcRequestSchema, type RpcEventName, type RpcId, type RpcServerFrame, type Thread } from '@extendo/contracts';
+import { rpcRequestSchema, type InputAuthor, type RpcEventName, type RpcId, type RpcServerFrame, type SteerMode } from '@extendo/contracts';
 import { decideOrigin, describeOrigin, resolveOriginPolicy, type OriginPolicy } from './origin.js';
 import type { Runtime } from './runtime.js';
 
-const liveEvents: RpcEventName[] = ['session/event', 'agent/status', 'agent/error', 'assistant/delta', 'tool/approval', 'tool/approval-answered', 'pull-request/updated'];
+const liveEvents = ['session/event', 'agent/status', 'agent/error', 'assistant/delta', 'assistant/tool-call', 'tool/approval', 'tool/approval-answered', 'pull-request/updated'] as const satisfies readonly RpcEventName[];
 
 /**
  * Wires the browser client to the runtime: session-scoped live events, coalesced thread snapshots
  * for the status board, and the steering, stopping, and merging the console needs.
  */
 export function attachRpc(server: Server, runtime: Runtime, policy: OriginPolicy = resolveOriginPolicy()): () => Promise<void> {
-  const { sessions, workspace, agent, swarm, viewer } = runtime;
+  const { sessions, workspace, agent, swarm, viewer, crew } = runtime;
   const wss = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024 });
-  const subscriptions = new Map<WebSocket, Set<string>>();
-  const timers = new Set<NodeJS.Timeout>();
+  const subscriptions = new Map<WebSocket, Map<string, string | undefined>>();
+  const requestedBoards = new Map<WebSocket, Set<string>>();
+  const changedMembership = new Set<string>();
+  const dirty = new Map<string, { projectId?: string }>();
+  let scheduled: NodeJS.Timeout | undefined;
+  let publishing = false;
+  let closed = false;
 
   function send(peer: WebSocket, frame: RpcServerFrame) {
     if (peer.readyState !== WebSocket.OPEN) return;
@@ -27,54 +32,110 @@ export function attachRpc(server: Server, runtime: Runtime, policy: OriginPolicy
   }
 
   const listeners = liveEvents.map((name) => runtime.ctx.on(name, (data) => {
-    if (!('sessionId' in data)) return;
-    const { sessionId } = data as { sessionId: string };
-    for (const [peer, sessionIds] of subscriptions) {
-      if (sessionIds.has(sessionId)) send(peer, { event: name, data } as RpcServerFrame);
+    for (const [peer, listening] of subscriptions) {
+      if (listening.has(data.sessionId)) send(peer, { event: name, data } as RpcServerFrame);
     }
-    if (name === 'session/event') refresh(sessionId);
+    if (name !== 'assistant/delta' && name !== 'assistant/tool-call' && name !== 'agent/error') refresh(data.sessionId);
   }));
-
-  let scheduled: NodeJS.Timeout | undefined;
-  const dirty = new Set<string>();
-
-  /**
-   * Snapshots the threads a change touches. A worker's turn moves what its captain's crew row shows,
-   * so the captain's snapshot goes out with it: without that, a captain sitting on its own page would
-   * never see a worker start, finish, or take a steer without reloading.
-   */
-  async function snapshotsFor(ids: string[]): Promise<Map<string, Thread>> {
-    const snapshots = new Map<string, Thread>();
-    for (const id of ids) {
-      const thread = await viewer.get(id).catch(() => undefined);
-      if (!thread) continue;
-      snapshots.set(id, thread);
-      if (thread.role !== 'worker' || !thread.captainId) continue;
-      const captain = workspace.thread(thread.captainId);
-      if (!captain || snapshots.has(captain.sessionId)) continue;
-      const snapshot = await viewer.get(captain.sessionId).catch(() => undefined);
-      if (snapshot) snapshots.set(captain.sessionId, snapshot);
-    }
-    return snapshots;
+  function threadChanged({ sessionId, projectId }: { sessionId: string; projectId?: string }) {
+    if (projectId && !workspace.threadBySession(sessionId)) changedMembership.add(projectId);
+    refresh(sessionId, projectId);
+  }
+  listeners.push(
+    runtime.ctx.on('thread/changed', threadChanged),
+    runtime.ctx.on('thread/updated', ({ thread }) => refresh(thread.sessionId, thread.projectId)),
+  );
+  if ('onThreadChanged' in workspace && typeof workspace.onThreadChanged === 'function') {
+    listeners.push(workspace.onThreadChanged(threadChanged) as () => void);
   }
 
-  function refresh(sessionId: string) {
-    dirty.add(sessionId);
-    if (scheduled) return;
-    scheduled = setTimeout(() => {
-      timers.delete(scheduled!);
-      scheduled = undefined;
-      const ids = [...dirty];
-      dirty.clear();
-      void snapshotsFor(ids).then((snapshots) => {
-        for (const [target, thread] of snapshots) {
-          for (const [peer, sessionIds] of subscriptions) {
-            if (sessionIds.has(target)) send(peer, { event: 'thread/updated', data: { thread } });
+  function watchesProject(peer: WebSocket, projectId: string) {
+    return [...(subscriptions.get(peer)?.values() ?? [])].includes(projectId);
+  }
+
+  function requestBoard(peer: WebSocket, projectId: string) {
+    const projects = requestedBoards.get(peer) ?? new Set<string>();
+    projects.add(projectId);
+    requestedBoards.set(peer, projects);
+    schedule();
+  }
+
+  async function publish() {
+    const batches = new Map<string, { targets: Set<string>; reconcile: Set<WebSocket> }>();
+    function batch(projectId: string) {
+      let value = batches.get(projectId);
+      if (!value) {
+        value = { targets: new Set(), reconcile: new Set() };
+        batches.set(projectId, value);
+      }
+      return value;
+    }
+    for (const [sessionId, hint] of dirty) {
+      const row = workspace.threadBySession(sessionId);
+      const projectId = row?.projectId ?? hint.projectId;
+      if (!projectId || !row) continue;
+      const { targets } = batch(projectId);
+      targets.add(sessionId);
+      if (row.captainId) {
+        const captain = workspace.thread(row.captainId);
+        if (captain?.projectId === projectId) targets.add(captain.sessionId);
+      }
+    }
+    for (const [peer, projects] of requestedBoards) {
+      for (const projectId of projects) batch(projectId).reconcile.add(peer);
+    }
+    for (const projectId of changedMembership) {
+      for (const peer of subscriptions.keys()) {
+        if (watchesProject(peer, projectId)) batch(projectId).reconcile.add(peer);
+      }
+    }
+    dirty.clear();
+    requestedBoards.clear();
+    changedMembership.clear();
+
+    await Promise.all([...batches].map(async ([projectId, { targets, reconcile }]) => {
+      if (![...subscriptions.keys()].some((peer) => watchesProject(peer, projectId))) return;
+      try {
+        const threads = reconcile.size ? await viewer.list(projectId) : [];
+        const listed = new Map(threads.map((thread) => [thread.sessionId, thread]));
+        const snapshots = await Promise.all([...targets].map((id) => listed.get(id) ?? viewer.get(id)));
+        if (closed) return;
+        if ([...dirty.values()].some((hint) => hint.projectId === projectId) || changedMembership.has(projectId)) {
+          for (const peer of reconcile) if (watchesProject(peer, projectId)) requestBoard(peer, projectId);
+          for (const id of targets) refresh(id, projectId);
+          return;
+        }
+        for (const peer of subscriptions.keys()) {
+          if (!watchesProject(peer, projectId)) continue;
+          if (reconcile.has(peer)) send(peer, { event: 'threads/snapshot', data: { projectId, threads } });
+          for (const thread of snapshots) {
+            if (thread) send(peer, { event: 'thread/updated', data: { thread } });
           }
         }
-      }).catch(() => {});
+      } catch (error) {
+        runtime.ctx.logger.warn(`Could not read project board ${projectId}: ${String(error)}`);
+        for (const peer of subscriptions.keys()) {
+          if (watchesProject(peer, projectId)) peer.close(1013, 'Reconnect and resubscribe');
+        }
+      }
+    }));
+  }
+
+  function schedule() {
+    if (closed || publishing || scheduled) return;
+    scheduled = setTimeout(() => {
+      scheduled = undefined;
+      publishing = true;
+      void publish().catch((error) => runtime.ctx.logger.warn(`Could not refresh thread board: ${String(error)}`)).finally(() => {
+        publishing = false;
+        if (dirty.size || requestedBoards.size || changedMembership.size) schedule();
+      });
     }, 120);
-    timers.add(scheduled);
+  }
+
+  function refresh(sessionId: string, projectId = workspace.threadBySession(sessionId)?.projectId) {
+    dirty.set(sessionId, { projectId });
+    schedule();
   }
 
   const upgrade = (request: IncomingMessage, socket: Duplex, head: Buffer) => {
@@ -89,10 +150,11 @@ export function attachRpc(server: Server, runtime: Runtime, policy: OriginPolicy
   server.on('upgrade', upgrade);
 
   wss.on('connection', (peer) => {
-    const listening = new Set<string>();
+    const listening = new Map<string, string | undefined>();
     subscriptions.set(peer, listening);
-    peer.on('close', () => subscriptions.delete(peer));
-    peer.on('error', () => subscriptions.delete(peer));
+    const forget = () => { subscriptions.delete(peer); requestedBoards.delete(peer); };
+    peer.on('close', forget);
+    peer.on('error', forget);
     peer.on('message', async (raw, binary) => {
       let value: unknown;
       let id: RpcId | null = null;
@@ -107,10 +169,13 @@ export function attachRpc(server: Server, runtime: Runtime, policy: OriginPolicy
       try {
         switch (request.method) {
           case 'subscribe': {
-            listening.add(sessionId);
-            send(peer, { id, result: { lastSeq: sessions.lastSeq(sessionId), status: agent.status(sessionId), approvals: agent.approvals(sessionId) } });
+            const thread = workspace.threadBySession(sessionId);
+            const fallbackProject = request.params.projectId;
+            const projectId = thread?.projectId ?? (fallbackProject && workspace.project(fallbackProject) ? fallbackProject : undefined);
+            listening.set(sessionId, projectId);
+            send(peer, { id, result: { lastSeq: sessions.lastSeq(sessionId), status: agent.status(sessionId), approvals: agent.approvals(sessionId), projectId } });
             for (const event of sessions.replay(sessionId, request.params.afterSeq)) send(peer, { event: 'session/event', data: { sessionId, event } });
-            void viewer.get(sessionId).then((thread) => { if (thread) send(peer, { event: 'thread/updated', data: { thread } }); }).catch(() => {});
+            if (projectId) requestBoard(peer, projectId);
             return;
           }
           case 'unsubscribe': {
@@ -120,6 +185,21 @@ export function attachRpc(server: Server, runtime: Runtime, policy: OriginPolicy
           }
           case 'send-message': {
             const thread = workspace.threadBySession(sessionId);
+            if (thread?.archived) return fail('FAILED', 'This thread is archived');
+            const mode = request.params.mode ?? 'auto';
+            const text = request.params.content;
+            if (thread?.role === 'worker') {
+              const captain = thread.captainId ? workspace.thread(thread.captainId) : undefined;
+              if (!captain || captain.archived) return fail('FAILED', 'This worker has no active captain');
+              const deliver: (director: NonNullable<typeof captain>, workerId: string, content: string, mode: SteerMode, author: InputAuthor) => ReturnType<typeof crew.message> = crew.message.bind(crew);
+              const result = await deliver(captain, thread.id, text, 'queue', 'person');
+              send(peer, { id, result: {
+                mode: result.delivered === 'queue' ? mode === 'queue' ? 'queued' : 'steered' : 'started',
+                turnId: typeof result.turnId === 'string' ? result.turnId : undefined,
+              } });
+              refresh(sessionId);
+              return;
+            }
             const settings = workspace.settings();
             const provider = request.params.provider ?? thread?.provider ?? settings.provider;
             const model = request.params.model ?? (thread?.provider === provider ? thread.model : settings.provider === provider ? settings.model : undefined);
@@ -127,22 +207,23 @@ export function attachRpc(server: Server, runtime: Runtime, policy: OriginPolicy
             if (thread && (thread.provider !== selection.provider || thread.model !== selection.model)) {
               workspace.updateThreadModel(sessionId, selection.provider, selection.model);
             }
-            const mode = request.params.mode ?? 'auto';
-            const text = request.params.content;
-            if (mode === 'steer' || (mode === 'auto' && agent.status(sessionId) === 'working')) {
-              if (agent.steer(sessionId, text)) {
+            const status = agent.status(sessionId);
+            const running = status === 'working' || status === 'waiting';
+            if (mode === 'steer' || (mode === 'auto' && running)) {
+              if (agent.steer(sessionId, text, 'person')) {
                 send(peer, { id, result: { mode: 'steered' } });
                 refresh(sessionId);
                 return;
               }
             }
-            if (mode === 'queue' || agent.status(sessionId) === 'working') {
-              const queued = agent.queue(sessionId, text, { ...selection, interactive: true });
-              send(peer, { id, result: { mode: queued ? 'queued' : 'steered' } });
+            const options = { ...selection, interactive: true, author: 'person' as const };
+            if (running) {
+              if (!agent.queue(sessionId, text, options)) return fail('FAILED', 'A message is already queued');
+              send(peer, { id, result: { mode: 'queued' } });
               refresh(sessionId);
               return;
             }
-            const handle = agent.start(sessionId, text, { ...selection, interactive: true });
+            const handle = agent.start(sessionId, text, options);
             send(peer, { id, result: { mode: 'started', turnId: handle.turnId } });
             refresh(sessionId);
             return;
@@ -191,7 +272,8 @@ export function attachRpc(server: Server, runtime: Runtime, policy: OriginPolicy
   });
 
   return () => new Promise<void>((resolve) => {
-    for (const timer of timers) clearTimeout(timer);
+    closed = true;
+    clearTimeout(scheduled);
     for (const dispose of listeners) dispose();
     server.off('upgrade', upgrade);
     for (const peer of wss.clients) peer.terminate();

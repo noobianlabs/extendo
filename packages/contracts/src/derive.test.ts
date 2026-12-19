@@ -54,6 +54,46 @@ describe('projectSubagents', () => {
 });
 
 describe('deriveThreadState', () => {
+  it('starts idle, dates work to admission and does not promote a queued steer to a queued worker', () => {
+    const events = [event('session/created', {})];
+    expect(deriveThreadState({ events }).state).toBe('idle');
+    const since = '2026-01-01T00:00:01.000Z';
+    events.push(event('turn/start', { turnId: 'run' }, since),
+      event('crew/steer', { turnId: 'run', mode: 'queue' }, '2026-01-01T00:00:07.000Z'));
+    expect(deriveThreadState({ events })).toMatchObject({ state: 'working', since });
+    events.push(event('turn/end', { turnId: 'run', outcome: 'cancelled' }));
+    expect(deriveThreadState({ events })).toMatchObject({ state: 'done', reason: 'Stopped · changes kept' });
+  });
+
+  it('keeps outstanding approvals on stale answers, and supersedes failures with new work before PR review', () => {
+    const events = [
+      event('turn/start', { turnId: 'one' }),
+      event('subagent/spawned', { subagentId: 'x', parentTurnId: 'one' }),
+      event('subagent/approval', { subagentId: 'x', request: { requestId: 'new', oneShot: true, cwd: '/work', call: { name: 'shell' } } }),
+      event('subagent/approval-answered', { subagentId: 'x', requestId: 'old' }),
+    ];
+    const state = () => deriveThreadState({ events, pullRequest: pr({ checks: 'failing' }) }).state;
+    expect(state()).toBe('waiting-approval');
+    expect(projectSubagents(events)[0]?.approval).toMatchObject({ requestId: 'new', oneShot: true, cwd: '/work' });
+    events.push(event('subagent/report', { subagentId: 'x', outcome: 'failed' }),
+      event('turn/end', { turnId: 'one', outcome: 'failed' }));
+    expect(state()).toBe('failed');
+    events.push(event('turn/start', { turnId: 'two' }));
+    expect(state()).toBe('working');
+    events.push(event('turn/end', { turnId: 'two', outcome: 'completed' }));
+    expect(state()).toBe('waiting-review');
+  });
+
+  it('does not equate an unknown branch or a revision without a new commit with no unlanded changes', () => {
+    const settled = { turnId: 'run', outcome: 'completed', commitResult: 'no-changes' } as const;
+    const events = [event('turn/end', settled)];
+    expect(deriveThreadState({ events, worker: { settled } })).toMatchObject({
+      state: 'waiting-review', reason: expect.stringContaining('re-read'),
+    });
+    expect(deriveThreadState({ events, worker: { settled: { ...settled, head: 'B' }, baseCommit: 'A' } }).state).toBe('waiting-review');
+    expect(deriveThreadState({ events, worker: { settled: { ...settled, head: 'A' }, baseCommit: 'A' } }).state).toBe('done');
+  });
+
   it('reports the approval before anything else', () => {
     seq = 0;
     const subagents: Subagent[] = [{

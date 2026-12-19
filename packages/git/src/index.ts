@@ -2,11 +2,12 @@ import type {
   BranchDiff, CommitResult, CreateWorktreeResult, FileChange, GitCapabilities, GitHubCliState, IntegrationResult,
   PullRequestResult, PushResult, WorktreeInfo, WorktreeRemoval, WorkspaceStatus,
 } from '@extendo/contracts';
+import { fullObjectIdPattern } from '@extendo/contracts';
 import { compareBranches } from './compare.js';
 import { readChange } from './diff.js';
 import { GitError, firstLine, type GitErrorCode } from './errors.js';
 import { missingBinary, nodeExec, type Exec } from './exec.js';
-import { integrateBranch } from './integrate.js';
+import { integrateBranch, type IntegrateInput } from './integrate.js';
 import { readStatus } from './status.js';
 import { addWorktree, listWorktrees, removeWorktree, worktreePath } from './worktrees.js';
 
@@ -119,9 +120,23 @@ export class GitService {
    * Lands one branch on another without force. A conflict is refused before anything moves, so a
    * refusal leaves the target at the commit it already had.
    */
-  async integrate(cwd: string, input: { target: string; branch: string; message?: string }): Promise<IntegrationResult> {
+  async integrate(cwd: string, input: IntegrateInput): Promise<IntegrationResult> {
     const { root } = await this.requireRepoRoot(cwd);
     return integrateBranch(this.exec, root, input);
+  }
+
+  async targetContains(cwd: string, target: string, incoming: string): Promise<{ targetHead: string; contains: boolean }> {
+    const { root } = await this.requireRepoRoot(cwd);
+    const git = (args: string[]) => this.exec('git', args, { cwd: root, env: { GIT_NO_REPLACE_OBJECTS: '1' } });
+    const ref = await git(['rev-parse', '--verify', '--end-of-options', `refs/heads/${target}^{commit}`]);
+    if (ref.code !== 0) throw new GitError('failed', `Could not read ${target}`);
+    const targetHead = ref.stdout.trim();
+    if (!fullObjectIdPattern.test(incoming) || incoming.length !== targetHead.length) {
+      throw new GitError('invalid-review', 'Provide the full reviewed commit ID');
+    }
+    const ancestry = await git(['merge-base', '--is-ancestor', incoming, targetHead]);
+    if (ancestry.code > 1 || ancestry.stderr) throw new GitError('failed', `Could not verify ${incoming} against ${target}`);
+    return { targetHead, contains: ancestry.code === 0 };
   }
 
   async stage(cwd: string, paths: string[], allowSecrets = false): Promise<WorkspaceStatus> {
@@ -197,10 +212,17 @@ export class GitService {
    * its own worktree, so its branch carries the work without the worker having to stage it by hand.
    * Returns nothing when the checkout is already clean.
    */
-  async commitAll(cwd: string, message: string): Promise<CommitResult | undefined> {
+  async commitAll(cwd: string, message: string, expectedBranch?: string): Promise<CommitResult | undefined> {
     const { root, status } = await this.requireRepoRoot(cwd);
+    if (expectedBranch && status.branch !== expectedBranch) {
+      throw new GitError('unsafe', `The worktree is no longer on ${expectedBranch}; turn changes were left uncommitted`);
+    }
     if (!status.files.length) return undefined;
-    const added = await this.git(root, ['add', '-A']);
+    const blocked = status.files.find((file) => file.blocked);
+    if (blocked || status.truncatedFiles) {
+      throw new GitError('blocked', blocked ? `The worktree contains a protected path: ${blocked.path}` : 'Too many changed paths to check before committing');
+    }
+    const added = await this.git(root, ['--literal-pathspecs', 'add', '-A', '--', ...status.files.map(({ path }) => path)]);
     if (added.code !== 0) throw new GitError('failed', firstLine(added.stderr) || 'git could not stage the worktree');
     return this.commit(root, message);
   }

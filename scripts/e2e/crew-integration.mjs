@@ -8,7 +8,7 @@
  * running when the steer is sent, which is the only way to prove the two delivery modes.
  */
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { boot, launch, outDir, root, session, settle, shot } from './app.mjs';
@@ -67,11 +67,15 @@ const AUDIT_TARGETS = [
 
 async function audit(page, label) {
   const report = await page.evaluate((targets) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 1;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
     const parse = (value) => {
-      const match = String(value).match(/rgba?\(([^)]+)\)/);
-      if (!match) return undefined;
-      const parts = match[1].split(/[ ,/]+/).filter(Boolean).map(Number);
-      return { r: parts[0], g: parts[1], b: parts[2], a: parts[3] ?? 1 };
+      context.clearRect(0, 0, 1, 1);
+      context.fillStyle = value;
+      context.fillRect(0, 0, 1, 1);
+      const [r, g, b, a] = context.getImageData(0, 0, 1, 1).data;
+      return { r, g, b, a: a / 255 };
     };
     const over = (top, bottom) => ({
       r: top.r * top.a + bottom.r * (1 - top.a),
@@ -224,10 +228,21 @@ async function run() {
     await shot(dark.page, '02-empty-branch-1440-dark');
 
     // 2. Landing the changelog, then the copy, which now needs a real merge commit.
+    let changelogPosts = 0;
+    await dark.page.route(`**/api/crew/${workerFor(CHANGELOG).threadId}/integrate`, async (route) => {
+      changelogPosts++;
+      const result = await route.fetch();
+      if (!result.ok()) return route.fulfill({ response: result });
+      await route.fulfill({ status: 502, contentType: 'application/json', body: '{"error":"Injected lost landing acknowledgement"}' });
+    });
+    const reconciled = dark.page.waitForResponse((response) => response.url().includes(`/api/crew/${workerFor(CHANGELOG).threadId}/landing?`));
     await changelog.getByRole('button', { name: 'Integrate into main' }).click();
     await dark.page.getByRole('button', { name: 'Land the branch' }).click();
-    await changelog.locator('p').filter({ hasText: /Landed in main as [0-9a-f]{7}, fast-forwarded\./ }).waitFor();
+    await changelog.locator('p').filter({ hasText: /Landed [0-9a-f]{7} → main as [0-9a-f]{7}, fast-forwarded\./ }).waitFor();
     const fastForward = await git(repo, ['rev-parse', 'main']);
+    const recovered = await (await reconciled).json();
+    check(recovered.contains && recovered.targetHead === fastForward && recovered.landed.head === fastForward, 'a lost reply reconciles the actual target and its receipt');
+    check(changelogPosts === 1, 'reconciling a lost reply never resends the landing');
     check(fastForward !== mainStart, 'landing moved main');
     check(fastForward === await git(repo, ['rev-parse', 'extendo/crew-changelog']), 'a target that had not moved fast-forwards onto the worker commit');
     check(await git(repo, ['log', '-1', '--format=%s', 'main']) === 'Note the empty-state copy in the changelog', 'main carries the worker commit itself, with no merge commit padding');
@@ -235,7 +250,8 @@ async function run() {
     check(await git(repo, ['rev-parse', '--verify', 'refs/heads/extendo/crew-changelog']) === fastForward, 'the worker branch still points at its commit');
     check(await changelog.getByText(/Branch and worktree kept at/).isVisible(), 'the row says the worktree was kept');
     check(await changelog.getByText(/^Landed [0-9a-f]{7}$/).isVisible(), 'the crew row shows the landing with its commit');
-    const landing = dark.page.getByRole('article', { name: 'Crew landing' });
+    const landing = dark.page.locator('article[data-kind="crew-land"]');
+    await landing.first().waitFor();
     check(await landing.count() === 1, 'the captain transcript records the landing');
     check(await landing.first().getByText('Landed extendo/crew-changelog').isVisible(), 'the landing note names the branch it landed');
     await shot(dark.page, '03-landed-1440-dark');
@@ -244,7 +260,7 @@ async function run() {
     await copy.getByText('Name the query in the empty state', { exact: true }).waitFor();
     await copy.getByRole('button', { name: 'Integrate into main' }).click();
     await dark.page.getByRole('button', { name: 'Land the branch' }).click();
-    await copy.locator('p').filter({ hasText: /Landed in main as [0-9a-f]{7}, with a merge commit\./ }).waitFor();
+    await copy.locator('p').filter({ hasText: /Landed [0-9a-f]{7} → main as [0-9a-f]{7}, with a merge commit\./ }).waitFor();
     const merged = await git(repo, ['rev-parse', 'main']);
     const parents = (await git(repo, ['log', '-1', '--format=%P', 'main'])).split(' ');
     check(parents.length === 2, 'a target that moved gets a real merge commit, not an empty one');
@@ -266,7 +282,7 @@ async function run() {
     check(await git(repo, ['rev-parse', 'main']) === merged, 'the target branch is still at its original commit after the refusal');
     check(await git(repo, ['status', '--porcelain']) === '', 'the project checkout is untouched after the refusal');
     check(await layoutWorker.getByText(/^Landed [0-9a-f]{7}$/).count() === 0, 'the refused worker does not read as landed');
-    check(await dark.page.getByRole('article', { name: 'Crew landing' }).count() === 2, 'a refused landing records nothing in the captain log');
+    check(await landing.count() === 2, 'a refused landing records nothing in the captain log');
     await shot(dark.page, '05-conflict-1440-dark');
     await audit(dark.page, '1440 dark, refused landing');
 
@@ -307,6 +323,12 @@ async function run() {
     check(steered.filter((event) => event.type === 'turn/end').every((event) => event.data.outcome === 'completed'), 'the steered turn still ended as a completed turn');
 
     // 5. Interrupt mode: the turn ends, and a new one starts with the message.
+    const queuedTurn = steered.filter((event) => event.type === 'turn/end').at(-1).data.turnId;
+    await until(async () => {
+      const snapshot = (await (await fetch(app.url + '/api/threads')).json()).find(({ id }) => id === captain.id);
+      return snapshot.crew.some((member) => member.sessionId === changelogId && member.latestSettledTurn?.turnId === queuedTurn && member.status === 'idle');
+    }, 'the queued turn to finish settling and publish its report');
+    await modes.waitFor({ state: 'hidden' });
     await input.fill('Take another pass over the changelog line.');
     await changelog.getByRole('button', { name: 'Send to worker' }).click();
     await changelog.getByText('Working', { exact: true }).waitFor({ timeout: 15_000 });
@@ -345,18 +367,19 @@ async function run() {
     check(await dark.page.getByText(STEER, { exact: true }).count() === 1, 'the worker transcript holds the steer exactly once');
     await shot(dark.page, '08-worker-transcript-1440-dark');
     await layout(dark.page, '1440 dark');
-    // The conflicting landing is deliberately refused with a 409, which the browser logs as a failed
-    // resource; everything else in the page has to be quiet.
-    const problems = dark.problems.filter((line) => !/status of 409/.test(line));
-    check(problems.length === 0, 'no console errors besides the refused landing: ' + (problems.join(' | ') || 'none'));
+    const problems = dark.problems.filter((line) => !/status of (409|502)/.test(line));
+    check(problems.length === 0, 'no console errors besides the refused landing and injected lost reply: ' + (problems.join(' | ') || 'none'));
     await dark.context.close();
 
     console.log('1440×900, light');
     const light = await session(browser, { theme: 'light' });
     const lightPanel = await openCrew(light.page, app.url);
     const landedCopy = await review(light.page, lightPanel, COPY);
-    await landedCopy.locator('p').filter({ hasText: /Landed in main as [0-9a-f]{7}, with a merge commit\./ }).waitFor();
+    const receipt = landedCopy.locator('p').filter({ hasText: /Landed [0-9a-f]{7} → main as [0-9a-f]{7}, with a merge commit\./ });
+    await receipt.waitFor();
     check(true, 'the landing survives a reload, because it is the captain log, not page state');
+    check(await receipt.getByTitle(parents[1], { exact: true }).count() === 1, 'the reloaded receipt preserves Git’s exact incoming parent');
+    check(await receipt.getByTitle(merged, { exact: true }).count() === 1, 'the reloaded receipt preserves Git’s exact merge result');
     check(await lightPanel.getByText(/^Landed [0-9a-f]{7}$/).count() === 2, 'both landed workers read as landed after a reload');
     await layout(light.page, '1440 light');
     await audit(light.page, '1440 light');
@@ -387,11 +410,134 @@ async function run() {
       await phone.context.close();
     }
 
+    console.log('1440×900, dark — stale review, failed read, offline and reopen');
+    const revisions = await session(browser, { theme: 'dark' });
+    const snapshotWorker = workerFor(CHANGELOG);
+    const path = 'docs/CHANGELOG.md';
+    const file = join(snapshotWorker.worktree, path);
+    writeFileSync(file, '# Changelog\n\n- Revision A records the older behavior.\n');
+    await git(snapshotWorker.worktree, ['add', '--', path]);
+    await git(snapshotWorker.worktree, ['commit', '-m', 'First reviewable revision']);
+    const a = await git(snapshotWorker.worktree, ['rev-parse', 'HEAD']);
+    const revisionPanel = await openCrew(revisions.page, app.url);
+    const revision = await review(revisions.page, revisionPanel, CHANGELOG);
+    await revision.getByText(new RegExp(`Reviewing ${a.slice(0, 7)}`)).waitFor();
+    check(await revision.getByTitle(a, { exact: true }).count() > 0, 'the review exposes the exact full head');
+    const fork = await git(repo, ['merge-base', 'main', a]);
+    check(await revision.getByTitle(mainStart, { exact: true }).count() > 0, 'the review shows the recorded fork, not the current target tip');
+    check(fork !== mainStart, 'the target has already advanced beyond the recorded fork');
+    const integrate = revision.getByRole('button', { name: 'Integrate into main' });
+    await integrate.click();
+    const dialog = revisions.page.getByRole('dialog', { name: /Land extendo/ });
+    check((await dialog.textContent()).includes(a), 'the confirmation names the full reviewed ID');
+    check(await dialog.getByRole('button', { name: 'Cancel' }).evaluate((button) => button === document.activeElement), 'confirmation starts on Cancel');
+
+    const routePattern = `**/api/crew/${snapshotWorker.threadId}/diff`;
+    let releaseA;
+    let aReady;
+    const haveA = new Promise((resolve) => { aReady = resolve; });
+    await revisions.page.route(routePattern, async (route) => {
+      const response = await route.fetch();
+      const snapshot = await response.json();
+      await new Promise((resolve) => { releaseA = resolve; aReady(snapshot); });
+      await route.fulfill({ response }).catch(() => {});
+    }, { times: 1 });
+    await revisions.page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    check((await haveA).head === a, 'the held response contains the original review A');
+    check(await dialog.count() === 0, 'rechecking closes the pending confirmation');
+    check(await integrate.isDisabled(), 'an in-flight read cannot authorize a landing');
+
+    const message = revision.getByRole('textbox', { name: `Message ${CHANGELOG}` });
+    await message.fill('Revise the behavior and record it in the changelog.');
+    await revision.getByRole('button', { name: 'Send to worker' }).click();
+    await revision.getByText(new RegExp(`Previous revision ${a.slice(0, 7)}`)).waitFor();
+    check(await integrate.isDisabled(), 'a revision in flight cannot be integrated');
+    writeFileSync(file, '# Changelog\n\n- Revision B explains the new guard.\n');
+    await git(snapshotWorker.worktree, ['add', '--', path]);
+    await git(snapshotWorker.worktree, ['commit', '-m', 'Revised behavior for the guard']);
+    const b = await git(snapshotWorker.worktree, ['rev-parse', 'HEAD']);
+    await revision.getByText(new RegExp(`Branch moved ${a.slice(0, 7)} → ${b.slice(0, 7)}`)).waitFor({ timeout: 30_000 });
+    releaseA();
+    await settle(revisions.page);
+    check(await integrate.isDisabled(), 'a delayed A response does not restore permission or adopt B');
+    await shot(revisions.page, '12-superseded-a-1440-dark');
+    await revision.getByRole('button', { name: `Review ${b.slice(0, 7)}` }).click();
+    await revision.getByText(new RegExp(`Reviewing ${b.slice(0, 7)}`)).waitFor();
+    await revision.getByRole('button', { name: /docs\/CHANGELOG\.md/ }).click();
+    await revision.locator('.cm-content').first().waitFor();
+    check((await renderedDiff(revision)).includes('Revision B explains the new guard'), 'B replaces the header and file contents together');
+    await shot(revisions.page, '13-reviewed-b-1440-dark');
+
+    await revisions.page.route(routePattern, (route) => route.fulfill({ status: 503, body: '{"error":"Injected branch read failure"}', contentType: 'application/json' }), { times: 1 });
+    await revision.getByRole('button', { name: 'Re-read the branch' }).click();
+    await revision.getByRole('alert').filter({ hasText: 'Injected branch read failure' }).waitFor();
+    check(await integrate.isDisabled(), 'a failed re-read keeps the previous revision blocked');
+    await revision.getByRole('button', { name: 'Re-read the branch' }).click();
+    await until(() => integrate.isEnabled(), 'the manual re-read to restore the current review');
+    await revisions.context.setOffline(true);
+    await until(() => integrate.isDisabled(), 'offline to disable integration');
+    await revisions.context.setOffline(false);
+    await until(() => integrate.isEnabled(), 'reconnect to re-read the branch');
+    await revision.getByRole('button', { name: 'Hide change' }).click();
+    check(await integrate.isDisabled(), 'closing a review withdraws consent');
+    await revision.getByRole('button', { name: 'Review change' }).click();
+    await until(() => integrate.isEnabled(), 'opening the review to finish a fresh read');
+    const afterReload = row(await openCrew(revisions.page, app.url), CHANGELOG);
+    check(await afterReload.getByRole('button', { name: 'Review change' }).isVisible(), 'reload starts with the review closed');
+    await revisions.context.close();
+
     console.log('\nfinal state');
     check(await git(repo, ['rev-parse', 'main']) === merged, 'main is at the last successful integration, not the refused one');
     check(await git(repo, ['status', '--porcelain']) === '', 'the project checkout is still clean');
     const branches = await git(repo, ['branch', '--list', 'extendo/crew-*']);
     check(branches.split('\n').length === 4, 'every worker branch still exists');
+
+    console.log('1440×900, dark — review-bound tool approval');
+    const approvalSession = await session(browser, { theme: 'dark' });
+    await openCrew(approvalSession.page, app.url);
+    await approvalSession.page.getByRole('tab', { name: 'Overview' }).click();
+    const { agent, ctx } = app.server.runtime;
+    let call;
+    ctx.get('providers').register(ctx, 'landing-fixture', {
+      id: 'landing-fixture',
+      async *stream() {
+        if (call) { yield { type: 'tool-call', call }; call = undefined; }
+        yield { type: 'done' };
+      },
+    });
+    async function propose(expectedHead, id) {
+      await until(() => agent.status(captain.sessionId) === 'idle', 'the captain to settle');
+      call = { id, name: 'crew.land', input: { threadId: snapshotWorker.threadId, target: 'main', expectedHead } };
+      const handle = agent.start(captain.sessionId, 'Propose the specific reviewed revision.', { provider: 'landing-fixture', model: 'scripted', interactive: false });
+      return { handle };
+    }
+    const staleTool = await propose(a, 'stale-landing');
+    const openReview = approvalSession.page.getByRole('button', { name: 'Open review', exact: true });
+    await openReview.click();
+    const approvalPanel = approvalSession.page.getByRole('tabpanel', { name: 'Crew' });
+    const approvalRow = row(approvalPanel, CHANGELOG);
+    await approvalRow.getByText(new RegExp(`Reviewing ${b.slice(0, 7)}`)).waitFor();
+    const allow = approvalRow.getByRole('button', { name: 'Allow landing once' });
+    check(await allow.isDisabled(), 'Open review leads to the worker and leaves a mismatched tool request blocked');
+    check(await approvalRow.getByRole('button', { name: 'Integrate into main' }).count() === 0, 'tool approval and HTTP integration are mutually exclusive');
+    check(await git(repo, ['rev-parse', 'main']) === merged, 'a mismatched tool approval leaves the target unchanged');
+    await approvalRow.getByRole('button', { name: 'Deny landing' }).click();
+    await staleTool.handle.done;
+
+    const currentTool = await propose(b, 'current-landing');
+    await until(() => allow.isEnabled(), 'an exact reviewed head to become answerable');
+    await shot(approvalSession.page, '14-tool-approval-1440-dark');
+    let httpIntegrations = 0;
+    approvalSession.page.on('request', (request) => {
+      if (request.method() === 'POST' && request.url().endsWith('/integrate')) httpIntegrations++;
+    });
+    await allow.click();
+    await currentTool.handle.done;
+    const toolParent = (await git(repo, ['log', '-1', '--format=%P', 'main'])).split(' ');
+    check(toolParent.length === 2 && toolParent[0] === merged && toolParent[1] === b, 'one-shot tool approval lands exactly B into the intended target');
+    check(httpIntegrations === 0, 'answering the tool never submits an HTTP landing');
+    check((await events(app, captain.sessionId)).filter(({ type, data }) => type === 'crew/land' && data.head === b && data.commit).length === 1, 'the tool writes one receipt naming incoming B and its result');
+    await approvalSession.context.close();
     console.log('\ncrew integration flow passed');
   } finally {
     await browser.close();

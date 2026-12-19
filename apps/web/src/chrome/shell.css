@@ -92,7 +92,7 @@
 
 .extendo-chrome-sidebar button.extendo-chrome-icon-button[aria-disabled="true"] {
   background: transparent;
-  color: var(--muted-3);
+  color: var(--muted-2);
   cursor: default;
 }
 
@@ -101,7 +101,7 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  background: var(--panel);
+  background: var(--sidebar);
   border-inline-end: var(--extendo-hairline) solid var(--border-2);
 }
 
@@ -121,7 +121,7 @@
   gap: var(--space-2);
   font: var(--type-lead);
   font-weight: 600;
-  letter-spacing: -0.02em;
+  letter-spacing: var(--track-lead);
 }
 
 .extendo-chrome-wordmark svg {
@@ -238,7 +238,7 @@
 }
 
 .extendo-chrome-sidebar button.extendo-chrome-project-option[aria-current="true"] {
-  background: var(--secondary);
+  background: var(--surface-selected);
   color: var(--text);
 }
 
@@ -272,17 +272,17 @@
   outline-offset: 2px;
 }
 
-.extendo-chrome-sidebar button.extendo-chrome-new:disabled {
+.extendo-chrome-sidebar button.extendo-chrome-command {
+  padding-inline: var(--space-2) var(--space-1);
+  box-shadow: var(--sh-field);
+  color: var(--muted-1);
+}
+
+.extendo-chrome-sidebar button:is(.extendo-chrome-new, .extendo-chrome-command):disabled {
   background: transparent;
   box-shadow: inset 0 0 0 var(--extendo-hairline) var(--border-2);
   color: var(--muted-2);
   cursor: default;
-}
-
-.extendo-chrome-sidebar button.extendo-chrome-command {
-  padding-inline: var(--space-2) var(--space-1);
-  box-shadow: inset 0 0 0 var(--extendo-hairline) var(--border-2);
-  color: var(--muted-1);
 }
 
 .extendo-chrome-action-label {
@@ -351,13 +351,13 @@
   padding-inline: var(--space-2) var(--space-1);
   border-radius: var(--radius);
   background: var(--inset);
-  box-shadow: var(--sh-inset);
+  box-shadow: var(--sh-field);
   color: var(--muted-2);
 }
 
 .extendo-chrome-thread-filter:has(input:focus-visible) {
   outline: 2px solid var(--ring);
-  outline-offset: 0;
+  outline-offset: 2px;
 }
 
 .extendo-chrome-thread-filter input {
@@ -392,8 +392,8 @@
   display: grid;
   flex: none;
   place-items: center;
-  inline-size: 20px;
-  block-size: 20px;
+  inline-size: var(--space-6);
+  block-size: var(--space-6);
   border-radius: var(--radius-sm);
   color: var(--muted-1);
 }
@@ -433,11 +433,17 @@
 }
 
 .extendo-chrome-sidebar button.extendo-chrome-thread-row[aria-current="page"] {
-  background: var(--secondary);
+  background: var(--surface-selected);
+  box-shadow: inset var(--spine-width) 0 var(--control-border);
+}
+
+.extendo-chrome-thread-row[data-state="waiting-approval"] .extendo-chrome-thread-meta {
+  color: var(--warning-text);
 }
 
 .extendo-chrome-thread-label {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   flex: 1 1 0;
   min-width: 0;
   gap: 0;
@@ -445,6 +451,10 @@
 
 .extendo-chrome-thread-title {
   font-weight: 450;
+}
+
+@media (min-width: 761px) {
+  .extendo-chrome-thread-title { line-height: 18px; }
 }
 
 .extendo-chrome-thread-row[aria-current="page"] .extendo-chrome-thread-title {
@@ -483,7 +493,7 @@
 }
 
 .extendo-chrome-meta-dot {
-  color: var(--muted-3);
+  color: var(--muted-2);
 }
 
 .extendo-chrome-thread-meta > .extendo-chrome-meta-dot {
@@ -555,20 +565,21 @@
 
 .extendo-chrome-workspace {
   display: grid;
-  grid-template-rows: var(--extendo-header-height) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   min-width: 0;
   min-height: 0;
 }
 
 .extendo-chrome-header {
   display: grid;
+  min-block-size: var(--extendo-header-height);
   min-width: 0;
   border-block-end: var(--extendo-hairline) solid var(--border-2);
   background: var(--bg);
 }
 
 .extendo-chrome-header button.extendo-chrome-icon-button[aria-pressed='true'] {
-  background: var(--secondary);
+  background: var(--surface-selected);
   color: var(--text);
 }
 
@@ -602,7 +613,7 @@
 
 .extendo-chrome-context h1 {
   flex: 0 1 auto;
-  min-width: 0;
+  min-width: min(20%, 16ch);
   margin: 0;
   overflow: hidden;
   font: var(--type-body);
@@ -624,7 +635,48 @@
 }
 
 .extendo-chrome-runstate[data-state="waiting-approval"] {
-  color: var(--accent);
+  color: var(--warning-text);
+}
+
+.extendo-chrome-role {
+  margin-inline-end: var(--space-1);
+  font: var(--type-micro);
+  letter-spacing: var(--track-micro);
+  color: var(--muted-2);
+  text-transform: uppercase;
+}
+
+.extendo-chrome-header button.extendo-chrome-reason {
+  min-block-size: var(--control-height);
+  max-inline-size: 30ch;
+  padding-inline: var(--space-2);
+  overflow: hidden;
+  background: var(--section);
+  color: var(--muted-1);
+  font: var(--type-caption);
+  letter-spacing: var(--track-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.extendo-chrome-runstate[data-state="waiting-approval"] + .extendo-chrome-reason {
+  background: var(--accent-soft);
+  color: var(--warning-text);
+}
+
+.extendo-chrome-mobile-nav, .extendo-chrome-expand-threads {
+  position: relative;
+}
+
+.extendo-chrome-wait-count {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  padding-inline: var(--space-1);
+  background: var(--panel);
+  color: var(--warning-text);
+  font: var(--type-micro);
+  font-variant-numeric: tabular-nums;
 }
 
 .extendo-chrome-elapsed {
@@ -646,7 +698,7 @@
   content: "/";
   flex: none;
   margin-inline-end: var(--space-2);
-  color: var(--muted-3);
+  color: var(--muted-2);
   font: var(--type-mono);
 }
 
@@ -656,7 +708,7 @@
 
 .extendo-chrome-branch {
   flex: 0 4 auto;
-  min-width: 5rem;
+  min-width: 0;
   max-width: 30%;
   color: var(--muted-1);
 }
@@ -833,14 +885,15 @@
 @media (hover: hover) and (pointer: fine) {
   .extendo-chrome-sidebar button.extendo-chrome-icon-button:not([aria-disabled="true"]):hover,
   .extendo-chrome-header button.extendo-chrome-icon-button:hover,
-  .extendo-chrome-sidebar button.extendo-chrome-command:hover,
+  .extendo-chrome-sidebar button.extendo-chrome-command:enabled:hover,
   .extendo-chrome-sidebar button.extendo-chrome-settings:hover,
   .extendo-chrome-sidebar button.extendo-chrome-clear:hover,
   .extendo-chrome-sidebar button.extendo-chrome-project-trigger:hover,
-  .extendo-chrome-sidebar button.extendo-chrome-project-option:hover,
+  .extendo-chrome-sidebar button.extendo-chrome-project-option:not([aria-current="true"]):hover,
   .extendo-chrome-sidebar button.extendo-chrome-add-project:hover,
-  .extendo-chrome-sidebar button.extendo-chrome-thread-row:hover {
-    background: var(--secondary);
+  .extendo-chrome-sidebar button.extendo-chrome-thread-row:not([aria-current="page"]):hover,
+  .extendo-chrome-header button.extendo-chrome-reason:hover {
+    background: var(--state-hover);
     color: var(--text);
   }
 
@@ -896,15 +949,12 @@
     gap: var(--space-2);
   }
 
-  .extendo-chrome-context h1 {
-    min-width: 0;
-  }
-
   .extendo-chrome-model .extendo-chrome-ellipsis {
     max-width: 12ch;
   }
 
-  .extendo-chrome-usage {
+  .extendo-chrome-usage,
+  .extendo-chrome-context:has(.extendo-chrome-reason) .extendo-chrome-branch {
     display: none;
   }
 }
@@ -920,6 +970,7 @@
     inset-block: 0;
     inset-inline-start: 0;
     display: none;
+    background: var(--surface-1);
     width: min(280px, calc(100% - var(--space-10)));
     transform: translateX(-100%);
     transition:
@@ -948,12 +999,7 @@
     }
   }
 
-  .extendo-chrome-header button.extendo-chrome-icon-button[aria-pressed='true'] {
-  background: var(--secondary);
-  color: var(--text);
-}
-
-.extendo-chrome-header-inner {
+  .extendo-chrome-header-inner {
     gap: var(--space-1);
     padding-inline: 0;
   }
@@ -979,13 +1025,25 @@
     align-items: stretch;
     justify-content: center;
     gap: 0;
+    padding-block: var(--space-1);
   }
 
   .extendo-chrome-context h1 {
     flex: none;
   }
 
-  .extendo-chrome-runstate,
+  .extendo-chrome-header button.extendo-chrome-reason {
+    max-inline-size: 100%;
+    margin-block: var(--space-1);
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  .extendo-chrome-runstate {
+    flex-wrap: wrap;
+    gap: 0 var(--space-1);
+  }
+
   .extendo-chrome-model,
   .extendo-chrome-branch {
     display: none;
@@ -1007,17 +1065,22 @@
   .extendo-chrome-sidebar button.extendo-chrome-new,
   .extendo-chrome-sidebar button.extendo-chrome-command,
   .extendo-chrome-sidebar button.extendo-chrome-settings {
-    min-height: 40px;
+    min-height: var(--row-height);
   }
 
   .extendo-chrome-thread-filter {
-    min-height: 36px;
+    min-height: var(--row-height);
   }
 
   .extendo-chrome-thread-filter input {
-    min-height: 36px;
-    font-size: 16px;
+    min-height: var(--row-height);
+    font: var(--type-lead);
   }
+}
+
+@media (max-width: 30rem) {
+  .extendo-chrome-sidebar,
+  .extendo-chrome-rail { inline-size: 100%; }
 }
 
 @media (prefers-reduced-motion: reduce) and (max-width: 1100px) {

@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, realpathSync, statSync } from 'node:fs';
+import { accessSync, constants, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Issue, IssueComment, IssueState, Plugin, Project, Settings, Thread, ThreadRole } from '@extendo/contracts';
 import type { SessionStore } from '@extendo/session';
 
 /** A stored thread as the console keeps it: the viewer adds the live state on top. */
-export type ThreadRow = Omit<Thread, 'status' | 'state' | 'stateSince' | 'pullRequest' | 'subagents' | 'crew' | 'issues' | 'preview'>;
+export type ThreadRow = Omit<Thread, 'status' | 'state' | 'stateSince' | 'stateReason' | 'approvals' | 'pullRequest' | 'subagents' | 'crew' | 'issues' | 'preview'>;
 
 function row(record: unknown): ThreadRow | undefined {
   if (record === undefined) return undefined;
@@ -58,8 +58,21 @@ export interface IssuePatch {
   parentId?: string | null;
 }
 
+type ThreadListener = (change: { sessionId: string; projectId: string }) => void;
+
 export class WorkspaceState {
   private readonly db: DatabaseSync;
+  private readonly listeners = new Set<ThreadListener>();
+
+  onThreadChanged(listener: ThreadListener): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private changed(thread?: ThreadRow) {
+    if (!thread) return;
+    for (const listener of this.listeners) listener({ sessionId: thread.sessionId, projectId: thread.projectId });
+  }
 
   constructor(dataDir: string) {
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -114,6 +127,7 @@ export class WorkspaceState {
   openProject(path: string, name?: string): Project {
     const directory = realpathSync(resolve(path));
     if (!statSync(directory).isDirectory()) throw new Error('That path is not a directory');
+    accessSync(directory, constants.R_OK | constants.X_OK);
     const id = randomUUID();
     this.db.prepare('INSERT OR IGNORE INTO projects (id, name, path) VALUES (?, ?, ?)').run(id, name ?? basename(directory), directory);
     const project = this.db.prepare('SELECT id, name, path FROM projects WHERE path = ?').get(directory) as Project | undefined;
@@ -141,11 +155,11 @@ export class WorkspaceState {
       .flatMap((record) => row(record) ?? []);
   }
 
-  createThread(sessions: SessionStore, project: Project, input: CreateThreadInput): ThreadRow {
+  createThread(sessions: SessionStore, project: Project, input: CreateThreadInput, id: string = randomUUID()): ThreadRow {
     const session = sessions.create({ title: input.title, cwd: project.path });
     const thread: ThreadRow = {
       ...input,
-      id: randomUUID(),
+      id,
       projectId: project.id,
       sessionId: session.id,
       cwd: project.path,
@@ -160,6 +174,7 @@ export class WorkspaceState {
       thread.createdAt, thread.branch ?? null, thread.role ?? 'standalone', thread.captainId ?? null, 0,
       thread.base ?? null, thread.baseCommit ?? null,
     );
+    this.changed(thread);
     return thread;
   }
 
@@ -167,22 +182,28 @@ export class WorkspaceState {
   setThreadCheckout(sessionId: string, checkout: { cwd: string; branch?: string; worktree?: string; base?: string; baseCommit?: string }): void {
     this.db.prepare('UPDATE threads SET cwd = ?, branch = ?, worktree = ?, base = COALESCE(?, base), baseCommit = COALESCE(?, baseCommit) WHERE sessionId = ?')
       .run(checkout.cwd, checkout.branch ?? null, checkout.worktree ?? null, checkout.base ?? null, checkout.baseCommit ?? null, sessionId);
+    this.changed(this.threadBySession(sessionId));
   }
 
   setThreadReport(sessionId: string, report: string | undefined, at: string): void {
     this.db.prepare('UPDATE threads SET report = ?, reportAt = ? WHERE sessionId = ?').run(report ?? null, at, sessionId);
+    this.changed(this.threadBySession(sessionId));
   }
 
   setThreadArchived(id: string, archived: boolean): void {
     this.db.prepare('UPDATE threads SET archived = ? WHERE id = ?').run(archived ? 1 : 0, id);
+    this.changed(this.thread(id));
   }
 
   updateThreadModel(sessionId: string, provider: string, model: string): void {
     this.db.prepare('UPDATE threads SET provider = ?, model = ? WHERE sessionId = ?').run(provider, model, sessionId);
+    this.changed(this.threadBySession(sessionId));
   }
 
   deleteThread(id: string): void {
+    const thread = this.thread(id);
     this.db.prepare('DELETE FROM threads WHERE id = ?').run(id);
+    this.changed(thread);
   }
 
   settings(): Settings {
@@ -235,6 +256,7 @@ export class WorkspaceState {
       issue.id, issue.number, issue.projectId, issue.title, issue.body ?? null, issue.state,
       issue.captainId ?? null, issue.assigneeId ?? null, issue.parentId ?? null, issue.createdAt, issue.updatedAt,
     );
+    if (issue.captainId) this.changed(this.thread(issue.captainId));
     return issue;
   }
 
@@ -252,6 +274,7 @@ export class WorkspaceState {
     };
     this.db.prepare('UPDATE issues SET title = ?, body = ?, state = ?, assigneeId = ?, parentId = ?, updatedAt = ? WHERE id = ?')
       .run(next.title, next.body ?? null, next.state, next.assigneeId ?? null, next.parentId ?? null, next.updatedAt, id);
+    if (next.captainId) this.changed(this.thread(next.captainId));
     return next;
   }
 

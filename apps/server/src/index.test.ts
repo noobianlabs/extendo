@@ -2,7 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
-import type { ApprovalRequest, RpcRequest, RpcResponse, RpcServerFrame, SessionSnapshot, Thread } from '@extendo/contracts';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import type { ApprovalRequest, Provider, ProviderInfo, Registry, RpcRequest, RpcResponse, RpcServerFrame, SessionSnapshot, Thread } from '@extendo/contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { startServer, type ExtendoServer } from './index.js';
@@ -45,6 +47,57 @@ async function firstThread() {
 }
 
 describe('Extendo transport', () => {
+  it('lists mounted providers after the built-ins without changing built-in configuration', async () => {
+    const { ctx, providerConfig } = server.runtime;
+    const builtins = providerConfig.list();
+    ctx.get<Registry<Provider>>('providers').register(ctx, 'local-plugin', {
+      id: 'local-plugin', async *stream() { yield { type: 'done' }; },
+    });
+    const response = await fetch(server.url + '/api/providers');
+    expect(response.status).toBe(200);
+    const providers = await response.json() as ProviderInfo[];
+    expect(providers).toEqual([...builtins, { id: 'local-plugin', name: 'local-plugin', model: 'local-plugin', configured: true }]);
+    expect(providers.find(({ id }) => id === 'openai')?.configured).toBe(false);
+    expect(providers.find(({ id }) => id === 'demo')?.configured).toBe(true);
+  });
+
+  it('creates only the requested role on a usable branch, without an initial turn or duplicate submission', async () => {
+    const repo = join(directory, 'project');
+    mkdirSync(repo);
+    const post = (path: string, value: unknown) => fetch(server.url + '/api/' + path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(value),
+    });
+    const project = await (await post('projects', { path: repo })).json() as { id: string };
+    expect((await post('projects', { path: repo + '/.' })).status).toBe(201);
+    expect(server.runtime.workspace.projects().filter(({ path }) => path === repo)).toHaveLength(1);
+    const input = { projectId: project.id, role: 'captain', title: 'Ship search', requestId: randomUUID() };
+    const create = (extra = {}) => post('threads', { ...input, ...extra });
+    expect((await create()).status).toBe(400);
+    expect(await (await post('threads', { projectId: project.id })).json()).toMatchObject({ role: 'standalone', state: 'idle' });
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: repo });
+    git('init', '-q', '-b', 'release/search');
+    git('config', 'user.email', 'test@extendo.local');
+    git('config', 'user.name', 'Extendo Test');
+    expect((await create()).status).toBe(400);
+    git('commit', '-q', '--allow-empty', '-m', 'Initial commit');
+    expect(await (await fetch(`${server.url}/api/projects/${project.id}/captain-base`)).json()).toEqual({ branch: 'release/search' });
+    expect((await create({ role: 'worker' })).status).toBe(400);
+    expect((await create({ projectId: 'other' })).status).toBe(404);
+    expect((await create({ provider: 'unknown' })).status).toBe(400);
+    expect((await create({ expectedBranch: 'main' })).status).toBe(409);
+    git('checkout', '-q', '--detach');
+    expect((await create()).status).toBe(400);
+    git('checkout', '-q', 'release/search');
+    const requests = await Promise.all([create(), create()]);
+    expect(requests.map(({ status }) => status).sort()).toEqual([201, 409]);
+    const captain = await requests.find(({ status }) => status === 201)!.json() as Thread;
+    expect(captain).toMatchObject({
+      id: input.requestId, role: 'captain', branch: 'release/search', state: 'idle', crew: [], issues: [], cwd: repo,
+    });
+    expect(server.runtime.sessions.lastSeq(captain.sessionId)).toBe(1);
+    expect(await server.runtime.viewer.list(project.id)).toHaveLength(2);
+  });
+
   it('serves health, static files, seeded thread history, and rejects untrusted origins', async () => {
     expect(await (await fetch(server.url + '/api/health')).json()).toEqual({ ok: true });
     expect(await (await fetch(server.url)).text()).toContain('Extendo fixture');

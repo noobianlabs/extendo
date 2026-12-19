@@ -41,6 +41,7 @@ function fakeAgent(status: AgentStatus | ((sessionId: string) => AgentStatus) = 
       return { turnId: `turn-${started.length}`, done: new Promise(() => {}) };
     },
     status: (sessionId: string) => typeof status === 'function' ? status(sessionId) : status,
+    approvals: () => [],
     cancel(sessionId: string) {
       cancelled.push(sessionId);
       return true;

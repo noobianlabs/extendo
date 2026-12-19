@@ -17,6 +17,7 @@ const markdownComponents: Components = {
 
 type AssistantMessage = Extract<Message, { role: 'assistant' }>;
 type OnApproval = (id: string, decision: ApprovalDecision) => Promise<void>;
+type OnOpenReview = (request: ApprovalRequest) => void;
 
 const toolLabels: Record<string, string> = {
   read: 'Read file',
@@ -141,14 +142,16 @@ const SubagentApproval = memo(function SubagentApproval({
         <span>
           Wants to run {humanizeTool(request.call.name)}{target ? <> on <code>{target}</code></> : null} before it continues.
         </span>
+        {request.cwd && <span>Working directory: <code dir="ltr">{request.cwd}</code></span>}
+        <pre className={styles.toolOutput} dir="ltr" tabIndex={0} aria-label="Proposed tool arguments">{print(request.call.input)}</pre>
       </div>
       <div className={styles.approvalActions}>
-        <button type="button" className={styles.quietButton} disabled={Boolean(pending) || !connected}
-          onClick={() => void answer('always')} title="Always allow this exact action in this session">Always</button>
+        {!request.oneShot && <button type="button" className={styles.quietButton} disabled={Boolean(pending) || !connected}
+          onClick={() => void answer('always')} title="Always allow this exact action in this session">Always</button>}
         <button type="button" className={styles.quietButton} disabled={Boolean(pending) || !connected}
           onClick={() => void answer('deny')}>Deny</button>
         <button type="button" className={styles.primaryButton} disabled={Boolean(pending) || !connected}
-          onClick={() => void answer('allow')}>Allow</button>
+          onClick={() => void answer('allow')}>{request.oneShot ? 'Allow once' : 'Allow'}</button>
       </div>
       {failed && <div className={styles.localError} role="alert">Couldn’t send the decision. Try again.</div>}
     </div>
@@ -156,15 +159,17 @@ const SubagentApproval = memo(function SubagentApproval({
 });
 
 export const AssistantStep = memo(function AssistantStep({
-  message, startsReply, streaming, active, approvalByCall, onApproval, connected, subagents, onOpenSubagents, onSubagentApproval,
+  message, actor, startsReply, streaming, active, approvalByCall, onApproval, onOpenReview, connected, subagents, onOpenSubagents, onSubagentApproval,
   seam, pluginTools, onOpenPlugin,
 }: {
   message: AssistantMessage;
+  actor: string;
   startsReply: boolean;
   streaming: boolean;
   active: boolean;
   approvalByCall?: Map<string, ApprovalRequest>;
   onApproval: OnApproval;
+  onOpenReview?: OnOpenReview;
   connected: boolean;
   subagents: Subagent[];
   onOpenSubagents: () => void;
@@ -175,9 +180,9 @@ export const AssistantStep = memo(function AssistantStep({
 }) {
   if (!message.content && !message.reasoning && !message.tools.length && !streaming) return null;
   return (
-    <article className={styles.assistant} data-start={startsReply || undefined} aria-label={startsReply ? 'Extendo reply' : undefined}>
+    <article className={styles.assistant} data-start={startsReply || undefined} aria-label={actor}>
       {startsReply && (
-        <div className={styles.assistantByline}><span><Asterisk size={16} aria-hidden="true" /></span> Extendo</div>
+        <div className={styles.assistantByline}><span><Asterisk size={16} aria-hidden="true" /></span> <bdi>{actor}</bdi></div>
       )}
       {message.reasoning && (
         <details className={styles.reasoning}>
@@ -202,9 +207,11 @@ export const AssistantStep = memo(function AssistantStep({
                 {seam && seam.tool === call.name && <Seam plugin={seam.plugin} tool={seam.tool} onOpen={onOpenPlugin ?? (() => {})} />}
                 <ToolCard
                   call={call}
+                  actor={actor}
                   result={result}
                   approval={approvalByCall?.get(call.id)}
                   onApproval={onApproval}
+                  onOpenReview={onOpenReview}
                   active={active}
                   connected={connected}
                   plugin={pluginTools?.has(call.name)}
@@ -252,9 +259,11 @@ function ToolOutput({ output }: { output: JsonValue }) {
   if (typeof value?.stdout === 'string' || typeof value?.stderr === 'string') {
     return (
       <>
-        {(value.stdout || value.stderr) && (
-          <pre className={styles.toolOutput} tabIndex={0}>{[value.stdout, value.stderr].filter(Boolean).join('\n')}</pre>
-        )}
+        {typeof value.command === 'string' && <div className={styles.outputNote}>Command: <code dir="ltr">{value.command}</code></div>}
+        {typeof value.cwd === 'string' && <div className={styles.outputNote}>Working directory: <code dir="ltr">{value.cwd}</code></div>}
+        {typeof value.timeoutMs === 'number' && <div className={styles.outputNote}>Time limit: {value.timeoutMs} ms</div>}
+        {typeof value.stdout === 'string' && value.stdout && <pre className={styles.toolOutput} tabIndex={0} aria-label="Standard output">{value.stdout}</pre>}
+        {typeof value.stderr === 'string' && value.stderr && <pre className={styles.toolOutput} tabIndex={0} aria-label="Standard error">{value.stderr}</pre>}
         {typeof value.exitCode === 'number' && <div className={styles.outputNote}>Exit code {value.exitCode}</div>}
         {value.timedOut === true && <div className={styles.outputNote}>The command timed out.</div>}
         {value.truncated === true && <div className={styles.outputNote}>Only part of the output was returned.</div>}
@@ -265,16 +274,19 @@ function ToolOutput({ output }: { output: JsonValue }) {
   return <pre className={styles.toolOutput} tabIndex={0}>{print(output) || 'No output.'}</pre>;
 }
 
-export const ToolCard = memo(function ToolCard({ call, result, approval, onApproval, active, connected, plugin }: {
+export const ToolCard = memo(function ToolCard({ call: originalCall, actor, result, approval, onApproval, onOpenReview, active, connected, plugin }: {
   call: ToolCall;
+  actor: string;
   result?: ToolResult;
   approval?: ApprovalRequest;
   onApproval: OnApproval;
+  onOpenReview?: OnOpenReview;
   active: boolean;
   connected: boolean;
   plugin?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const call = approval?.call ?? originalCall;
   const diff = fileDiff(result?.output);
   const input = object(call.input);
   const output = object(result?.output);
@@ -291,7 +303,8 @@ export const ToolCard = memo(function ToolCard({ call, result, approval, onAppro
   const summary = [path, input?.command, input?.cmd, input?.query, input?.pattern, input?.url, input?.text, output?.path, call.input]
     .find((value): value is string => typeof value === 'string' && Boolean(value.trim()));
   const pathEnd = summary && summary === path ? Math.max(summary.lastIndexOf('/'), summary.lastIndexOf('\\')) + 1 : 0;
-  const status = approval ? 'Approval required' : result?.isError ? 'Failed' : result ? 'Completed' : active ? 'In progress' : 'No result';
+  const status = approval ? 'Approval required' : result?.approval === 'expired' ? 'Approval expired' : result?.approval === 'denied' ? 'Denied'
+    : result?.approval === 'not-approved' ? 'Not run' : result?.isError ? 'Failed' : result ? 'Completed' : active ? 'In progress' : 'No result';
 
   return (
     <div className={styles.tool} data-approval={Boolean(approval) || undefined} data-plugin={plugin || undefined}>
@@ -335,15 +348,27 @@ export const ToolCard = memo(function ToolCard({ call, result, approval, onAppro
           </div>
         )}
       </details>
-      {approval && <ApprovalActions key={approval.requestId} approval={approval} onApproval={onApproval} connected={connected} />}
+      {approval && <ApprovalActions key={approval.requestId} approval={approval} actor={actor}
+        onApproval={onApproval} onOpenReview={onOpenReview} connected={connected} />}
     </div>
   );
 });
 
-function ApprovalActions({ approval, onApproval, connected }: { approval: ApprovalRequest; onApproval: OnApproval; connected: boolean }) {
+function ApprovalActions({ approval, actor, onApproval, onOpenReview, connected }: {
+  approval: ApprovalRequest;
+  actor: string;
+  onApproval: OnApproval;
+  onOpenReview?: OnOpenReview;
+  connected: boolean;
+}) {
   const submitting = useRef(false);
   const [pending, setPending] = useState<ApprovalDecision>();
   const [failed, setFailed] = useState(false);
+  const landing = approval.call.name === 'crew.land';
+  const action = approval.call.name === 'crew.create' ? 'If allowed, this creates a worker and starts its brief in a new worktree.'
+    : landing ? 'Review the named revision before deciding whether to land it.'
+    : approval.call.name === 'shell' ? 'If allowed, this command executes local code in the working directory.'
+    : approval.oneShot ? 'Permission applies only to this call.' : 'Review the tool input before it runs.';
 
   async function answer(decision: ApprovalDecision) {
     if (submitting.current || !connected) return;
@@ -362,14 +387,22 @@ function ApprovalActions({ approval, onApproval, connected }: { approval: Approv
 
   return (
     <div className={styles.approval} aria-busy={Boolean(pending)}>
-      <div className={styles.approvalCopy}>
-        <strong>Approval required</strong>
-        <span>{connected ? 'Review the tool input before it runs.' : 'Reconnect to respond.'}</span>
+      <div className={styles.approvalCopy} data-state="waiting-approval" data-proposed-action>
+        <strong><bdi>{actor}</bdi> · Approval required</strong>
+        <span>Proposed action: <code dir="ltr">{approval.call.name}</code></span>
+        {approval.cwd && <span>Working directory: <code dir="ltr">{approval.cwd}</code></span>}
+        <pre className={styles.toolOutput} dir="ltr" tabIndex={0} aria-label="Proposed tool arguments">{print(approval.call.input)}</pre>
+        <span>{action}</span>
+        {!connected && <span>Reconnect to respond.</span>}
       </div>
       <div className={styles.approvalActions}>
-        <button type="button" className={styles.quietButton} disabled={Boolean(pending) || !connected} title="Always allow this exact action in this session" onClick={() => void answer('always')}>Always</button>
+        {!approval.oneShot && !landing && <button type="button" className={styles.quietButton} disabled={Boolean(pending) || !connected}
+          title="Always allow this exact action in this session" onClick={() => void answer('always')}>Always</button>}
         <button type="button" className={styles.quietButton} disabled={Boolean(pending) || !connected} onClick={() => void answer('deny')}>Deny</button>
-        <button type="button" className={styles.primaryButton} disabled={Boolean(pending) || !connected} onClick={() => void answer('allow')}>Allow</button>
+        {landing ? <button type="button" className={styles.primaryButton} disabled={Boolean(pending) || !connected || !onOpenReview}
+          onClick={() => onOpenReview?.(approval)}>Open review</button>
+          : <button type="button" className={styles.primaryButton} disabled={Boolean(pending) || !connected}
+            onClick={() => void answer('allow')}>{approval.oneShot ? 'Allow once' : 'Allow'}</button>}
       </div>
       {failed && <div className={styles.localError} role="alert">Couldn’t send the decision. Try again.</div>}
     </div>

@@ -11,6 +11,13 @@ export interface LandResponse {
   thread?: Thread;
 }
 
+export interface LandingStatus {
+  targetHead: string;
+  contains: boolean;
+  pending: boolean;
+  landed?: Landed;
+}
+
 export interface SteerResponse {
   delivered: Delivery;
   threadId: string;
@@ -19,11 +26,15 @@ export interface SteerResponse {
 }
 
 export function readDiff(threadId: string, signal?: AbortSignal): Promise<BranchDiff> {
-  return api<BranchDiff>(`/crew/${encodeURIComponent(threadId)}/diff`, { signal });
+  return api<BranchDiff>(`/crew/${encodeURIComponent(threadId)}/diff`, { signal, cache: 'no-store' });
 }
 
-export function land(threadId: string, target?: string): Promise<LandResponse> {
-  return api<LandResponse>(`/crew/${encodeURIComponent(threadId)}/integrate`, json('POST', target ? { target } : {}));
+export function land(threadId: string, input: { target: string; expectedHead: string }): Promise<LandResponse> {
+  return api<LandResponse>(`/crew/${encodeURIComponent(threadId)}/integrate`, json('POST', input));
+}
+
+export function readLanding(threadId: string, input: { target: string; expectedHead: string }, signal?: AbortSignal): Promise<LandingStatus> {
+  return api<LandingStatus>(`/crew/${encodeURIComponent(threadId)}/landing?${new URLSearchParams(input)}`, { signal, cache: 'no-store' });
 }
 
 export function steer(threadId: string, text: string, mode: SteerMode): Promise<SteerResponse> {

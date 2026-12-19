@@ -128,6 +128,8 @@ export type IntegrationMode = 'fast-forward' | 'merge';
 export interface IntegrationResult {
   target: string;
   branch: string;
+  /** The incoming reviewed commit, which can differ from the merge result. */
+  head: string;
   /** The commit the target's branch points at now. */
   commit: string;
   shortCommit: string;
@@ -153,10 +155,14 @@ export interface BranchCommit {
 export interface BranchDiff {
   base: string;
   branch: string;
+  /** The full object ID used for every read in this comparison. */
+  head: string;
   /** The commit this diff runs from: the fork point when it is known, else the branches' merge base. */
   mergeBase: string;
   commits: BranchCommit[];
   files: FileChange[];
-  /** The branch has no commit the base does not already carry. */
+  /** The branch has no commit beyond the comparison fork. */
   empty: boolean;
 }
+
+export const fullObjectIdPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})(?![\s\S])/i;

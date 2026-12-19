@@ -38,8 +38,10 @@ function settle(state: SessionView, event: SessionEvent): SessionView {
   switch (event.type) {
     case 'turn/start':
       return { ...next, error: undefined, tokens: 0, draft: undefined };
-    case 'user/message':
-      return { ...next, messages: [...next.messages, { role: 'user', id: event.data.messageId, turnId: event.data.turnId, content: event.data.content }] };
+    case 'user/message': {
+      const { messageId: id, turnId, content, author } = event.data;
+      return { ...next, messages: [...next.messages, { role: 'user', id, turnId, content, ...(author ? { author } : {}) }] };
+    }
     case 'assistant/message':
       return { ...next, draft: undefined, messages: [...next.messages, {
         role: 'assistant', id: event.data.messageId, turnId: event.data.turnId, stepId: event.data.stepId,
@@ -50,10 +52,11 @@ function settle(state: SessionView, event: SessionEvent): SessionView {
       return { ...next, messages: modifyStep(next.messages, stepId, (message) => ({ ...message, tools: [...message.tools, { call }] })) };
     }
     case 'tool/result': {
-      const { result, stepId } = event.data;
+      const { result, stepId, turnId } = event.data;
       return {
         ...next,
         revision: next.revision + (writesFiles(result) ? 1 : 0),
+        approvals: next.approvals.filter((request) => request.turnId !== turnId || request.stepId !== stepId || request.call.id !== result.callId),
         messages: modifyStep(next.messages, stepId, (message) => ({
           ...message, tools: message.tools.map((tool) => tool.call.id === result.callId ? { ...tool, result } : tool),
         })),
@@ -115,14 +118,18 @@ export function useSession(
   onStatus: (sessionId: string, status: AgentStatus) => void,
   onThread?: (thread: Thread) => void,
   paused = false,
+  onThreads?: (projectId: string, threads: Thread[]) => void,
 ) {
   const [view, setView] = useState<SessionView>(() => empty(sessionId));
   const socket = useRef<RpcSocket | undefined>(undefined);
+  const handlers = useRef({ onStatus, onThread, onThreads });
+  useEffect(() => { handlers.current = { onStatus, onThread, onThreads }; }, [onStatus, onThread, onThreads]);
 
   useEffect(() => {
     let state = empty(sessionId);
     let stopped = false;
     let attempts = 0;
+    let lastProjectId: string | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const abort = new AbortController();
     const update = (reduce: (value: SessionView) => SessionView) => {
@@ -135,25 +142,39 @@ export function useSession(
 
     const connect = () => {
       if (stopped) return;
+      let projectId: string | undefined;
+      let reconcile: ReturnType<typeof setTimeout> | undefined;
       const peer = new RpcSocket((event) => {
+        if (stopped || socket.current !== peer) return;
+        if (event.event === 'threads/snapshot') {
+          if (event.data.projectId !== projectId) return;
+          clearTimeout(reconcile);
+          handlers.current.onThreads?.(projectId, event.data.threads);
+          attempts = 0;
+          update((current) => ({ ...current, connected: true }));
+          return;
+        }
         if (event.event === 'thread/updated') {
-          onThread?.(event.data.thread);
+          if (event.data.thread.projectId === projectId) handlers.current.onThread?.(event.data.thread);
           return;
         }
         update((current) => reduceSession(current, event));
-        if (event.event === 'agent/status' && event.data.sessionId === sessionId) onStatus(sessionId, event.data.status);
+        if (event.event === 'agent/status' && event.data.sessionId === sessionId) handlers.current.onStatus(sessionId, event.data.status);
       }, () => {
-        if (stopped) return;
-        if (socket.current === peer) socket.current = undefined;
+        clearTimeout(reconcile);
+        if (stopped || socket.current !== peer) return;
+        socket.current = undefined;
         update((current) => ({ ...current, connected: false, draft: undefined }));
         timer = setTimeout(connect, Math.min(350 * 2 ** attempts++, 4_000));
       });
       socket.current = peer;
-      void peer.call('subscribe', { sessionId, afterSeq: state.lastSeq }).then((result) => {
-        if (stopped) return;
-        attempts = 0;
-        update((current) => ({ ...current, connected: true, status: result.status, approvals: result.approvals }));
-        onStatus(sessionId, result.status);
+      void peer.call('subscribe', { sessionId, afterSeq: state.lastSeq, projectId: lastProjectId }).then((result) => {
+        if (stopped || socket.current !== peer) return;
+        lastProjectId = projectId = result.projectId;
+        if (projectId) reconcile = setTimeout(() => peer.close(), 10_000);
+        else attempts = 0;
+        update((current) => ({ ...current, connected: !projectId, status: result.status, approvals: result.approvals }));
+        handlers.current.onStatus(sessionId, result.status);
       }).catch(() => { if (!stopped) peer.close(); });
     };
 
@@ -172,7 +193,7 @@ export function useSession(
       socket.current?.close();
       socket.current = undefined;
     };
-  }, [sessionId, onStatus, onThread, paused]);
+  }, [sessionId, paused]);
 
   return { view: view.sessionId === sessionId ? view : empty(sessionId), socket };
 }

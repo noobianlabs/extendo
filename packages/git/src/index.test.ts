@@ -427,7 +427,7 @@ describe('landing a branch', () => {
   it('fast-forwards when the target has not moved, without a merge commit', async () => {
     const { path, worker } = await crew();
     const before = await run(path, ['rev-parse', 'main']);
-    const landed = await git.integrate(path, { target: 'main', branch: worker.branch });
+    const landed = await git.integrate(path, { target: 'main', branch: worker.branch, expectedHead: (await run(path, ['rev-parse', worker.branch])).trim() });
     expect(landed.mode).toBe('fast-forward');
     expect(landed.previous).toBe(before.trim());
     expect(landed.commit).toBe((await run(path, ['rev-parse', worker.branch])).trim());
@@ -444,7 +444,7 @@ describe('landing a branch', () => {
     await run(path, ['add', '.']);
     await run(path, ['commit', '-m', 'Document the surface']);
     const before = (await run(path, ['rev-parse', 'main'])).trim();
-    const landed = await git.integrate(path, { target: 'main', branch: worker.branch });
+    const landed = await git.integrate(path, { target: 'main', branch: worker.branch, expectedHead: (await run(path, ['rev-parse', worker.branch])).trim() });
     expect(landed.mode).toBe('merge');
     expect(landed.previous).toBe(before);
     const parents = (await run(path, ['log', '-1', '--format=%P', 'main'])).trim().split(' ');
@@ -462,7 +462,7 @@ describe('landing a branch', () => {
     await run(path, ['commit', '-m', 'Change the same line elsewhere']);
     const before = (await run(path, ['rev-parse', 'main'])).trim();
     const head = (await run(path, ['rev-parse', 'HEAD'])).trim();
-    await expect(git.integrate(path, { target: 'main', branch: worker.branch })).rejects.toMatchObject({
+    await expect(git.integrate(path, { target: 'main', branch: worker.branch, expectedHead: (await run(path, ['rev-parse', worker.branch])).trim() })).rejects.toMatchObject({
       code: 'conflict',
       detail: { paths: ['src/app.ts'], target: 'main', branch: worker.branch },
     });
@@ -478,7 +478,7 @@ describe('landing a branch', () => {
     const { path, worker } = await crew();
     await writeFile(join(path, 'src/app.ts'), 'export const answer = 7;\n');
     const before = (await run(path, ['rev-parse', 'main'])).trim();
-    await expect(git.integrate(path, { target: 'main', branch: worker.branch })).rejects.toMatchObject({
+    await expect(git.integrate(path, { target: 'main', branch: worker.branch, expectedHead: (await run(path, ['rev-parse', worker.branch])).trim() })).rejects.toMatchObject({
       code: 'unsafe',
       message: expect.stringContaining('uncommitted changes'),
     });
@@ -488,7 +488,7 @@ describe('landing a branch', () => {
 
   it('keeps the worker branch and its worktree after landing', async () => {
     const { path, worker } = await crew();
-    await git.integrate(path, { target: 'main', branch: worker.branch });
+    await git.integrate(path, { target: 'main', branch: worker.branch, expectedHead: (await run(path, ['rev-parse', worker.branch])).trim() });
     expect((await run(path, ['rev-parse', '--verify', `refs/heads/${worker.branch}`])).trim()).toBeTruthy();
     expect(await readFile(join(worker.path, 'src/empty.ts'), 'utf8')).toContain('No results');
     expect((await git.status(worker.path)).branch).toBe(worker.branch);
@@ -497,10 +497,86 @@ describe('landing a branch', () => {
 
   it('refuses to land a branch on itself or one with nothing new', async () => {
     const path = await repository();
-    await expect(git.integrate(path, { target: 'main', branch: 'main' })).rejects.toMatchObject({ code: 'unsafe' });
+    await expect(git.integrate(path, { target: 'main', branch: 'main', expectedHead: (await run(path, ['rev-parse', 'main'])).trim() })).rejects.toMatchObject({ code: 'unsafe' });
     await run(path, ['branch', 'empty-family', 'main']);
-    await expect(git.integrate(path, { target: 'main', branch: 'empty-family' })).rejects.toMatchObject({ code: 'unsafe' });
+    await expect(git.integrate(path, { target: 'main', branch: 'empty-family', expectedHead: (await run(path, ['rev-parse', 'main'])).trim() })).rejects.toMatchObject({ code: 'unsafe' });
     expect((await run(path, ['log', '-1', '--format=%s'])).trim()).toBe('Initial commit');
+  });
+
+  it.each([true, false])('refuses a changed worker tip during preflight (checked out: %s)', async (checkedOut) => {
+    const { path, worker } = await crew();
+    if (!checkedOut) await run(path, ['switch', '--detach']);
+    const expectedHead = (await run(path, ['rev-parse', worker.branch])).trim();
+    const target = (await run(path, ['rev-parse', 'main'])).trim();
+    const index = await run(path, ['ls-files', '--stage']);
+    const worktrees = await run(path, ['worktree', 'list', '--porcelain']);
+    let actualHead: string | undefined;
+    const moving = new GitService({ exec: async (command, args, options) => {
+      const result = await real(command, args, options);
+      if (!actualHead && args[0] === 'merge-base') {
+        await writeFile(join(worker.path, 'src/unseen.ts'), 'export const unseen = true;\n');
+        await git.commitAll(worker.path, 'Unreviewed revision');
+        actualHead = (await run(path, ['rev-parse', worker.branch])).trim();
+      }
+      return result;
+    } });
+    await expect(moving.integrate(path, { target: 'main', branch: worker.branch, expectedHead })).rejects.toMatchObject({
+      code: 'stale-review', detail: { expectedHead, actualHead: expect.any(String) },
+    });
+    expect(actualHead).not.toBe(expectedHead);
+    expect((await run(path, ['rev-parse', 'main'])).trim()).toBe(target);
+    expect(await run(path, ['ls-files', '--stage'])).toBe(index);
+    expect(await run(path, ['status', '--porcelain'])).toBe('');
+    expect(await readFile(join(path, 'src/app.ts'), 'utf8')).toBe('export const answer = 41;\n');
+    expect((await run(path, ['worktree', 'list', '--porcelain'])).replace(actualHead!, expectedHead)).toBe(worktrees);
+    expect(await readFile(join(worker.path, 'src/unseen.ts'), 'utf8')).toBe('export const unseen = true;\n');
+  });
+
+  it.each([true, false])('never resolves the worker name at the final write (checked out: %s)', async (checkedOut) => {
+    const { path, worker } = await crew();
+    if (!checkedOut) await run(path, ['switch', '--detach']);
+    else {
+      await writeFile(join(path, 'README.md'), '# Diverged target\n');
+      await git.commitAll(path, 'Diverge target');
+    }
+    const expectedHead = (await run(path, ['rev-parse', worker.branch])).trim();
+    const result = await new GitService({ exec: async (command, args, options) => {
+      if (args[0] === (checkedOut ? 'merge' : 'update-ref')) {
+        await writeFile(join(worker.path, 'src/unseen.ts'), 'export const unseen = true;\n');
+        await git.commitAll(worker.path, 'Unreviewed revision at write');
+      }
+      return real(command, args, options);
+    } }).integrate(path, { target: 'main', branch: worker.branch, expectedHead });
+    const actualHead = (await run(path, ['rev-parse', worker.branch])).trim();
+    expect(actualHead).not.toBe(expectedHead);
+    expect(result.head).toBe(expectedHead);
+    const target = (await run(path, ['rev-parse', 'main'])).trim();
+    expect(target).toBe(result.commit);
+    expect(await run(path, ['ls-tree', 'main', 'src/unseen.ts'])).toBe('');
+    expect(await run(path, ['status', '--porcelain'])).toBe('');
+    if (checkedOut) expect((await run(path, ['log', '-1', '--format=%P', 'main'])).trim().split(' ')).toEqual([result.previous, expectedHead]);
+    else expect(target).toBe(expectedHead);
+  });
+
+  it('refuses a checkout switched to another target while preparing the integration', async () => {
+    const { path, worker } = await crew();
+    const expectedHead = (await run(path, ['rev-parse', worker.branch])).trim();
+    const target = (await run(path, ['rev-parse', 'main'])).trim();
+    const index = await run(path, ['ls-files', '--stage']);
+    let switched = false;
+    const moving = new GitService({ exec: async (command, args, options) => {
+      const result = await real(command, args, options);
+      if (!switched && args[0] === 'worktree' && args[1] === 'list') {
+        switched = true;
+        await run(path, ['switch', '-c', 'different-target']);
+      }
+      return result;
+    } });
+    await expect(moving.integrate(path, { target: 'main', branch: worker.branch, expectedHead })).rejects.toMatchObject({ code: 'unsafe' });
+    expect((await run(path, ['rev-parse', 'different-target'])).trim()).toBe(target);
+    expect((await run(path, ['rev-parse', 'main'])).trim()).toBe(target);
+    expect(await run(path, ['ls-files', '--stage'])).toBe(index);
+    expect(await run(path, ['status', '--porcelain'])).toBe('');
   });
 });
 
@@ -554,12 +630,75 @@ describe('comparing a branch with its base', () => {
     const path = await repository();
     const worker = await git.createWorktree(path, { title: 'Nothing yet' });
     const diff = await git.compare(path, { base: 'main', branch: worker.branch });
-    expect(diff).toEqual({ base: 'main', branch: worker.branch, mergeBase: (await run(path, ['rev-parse', 'main'])).trim(), commits: [], files: [], empty: true });
+    const head = (await run(path, ['rev-parse', 'main'])).trim();
+    expect(diff).toEqual({ base: 'main', branch: worker.branch, head, mergeBase: head, commits: [], files: [], empty: true });
+  });
+
+  it('pins the fork, log, counts and file sides when the worker ref moves after resolution', async () => {
+    const path = await repository();
+    const worker = await git.createWorktree(path, { title: 'Revision snapshot' });
+    await writeFile(join(worker.path, 'src/app.ts'), 'export const answer = 42;\nexport const extra = true;\n');
+    await git.commitAll(worker.path, 'Review A');
+    const a = (await run(path, ['rev-parse', worker.branch])).trim();
+    const exec = nodeExec();
+    let b: string | undefined;
+    const moving = new GitService({ exec: async (command, args, options) => {
+      const result = await exec(command, args, options);
+      if (!b && args[0] === 'rev-parse' && args.includes(`refs/heads/${worker.branch}`)) {
+        await writeFile(join(worker.path, 'src/app.ts'), 'export const answer = 43;\n');
+        await git.commitAll(worker.path, 'Unseen B');
+        b = (await run(path, ['rev-parse', worker.branch])).trim();
+      }
+      return result;
+    } });
+    const diff = await moving.compare(path, { base: 'main', branch: worker.branch });
+    expect(b).toBeTruthy();
+    expect(b).not.toBe(a);
+    expect(diff.head).toBe(a);
+    expect(diff.mergeBase).toBe(worker.baseCommit);
+    expect(diff.commits.map(({ sha, subject }) => [sha, subject])).toEqual([[a, 'Review A']]);
+    expect(diff.files).toMatchObject([{
+      path: 'src/app.ts', additions: 2, deletions: 1, before: 'export const answer = 41;\n',
+      after: 'export const answer = 42;\nexport const extra = true;\n',
+    }]);
+    expect((await git.compare(path, { base: 'main', branch: worker.branch, from: worker.baseCommit })).head).toBe(b);
   });
 
   it('names a missing branch rather than reporting an empty diff', async () => {
     const path = await repository();
     await expect(git.compare(path, { base: 'main', branch: 'extendo/gone' })).rejects.toMatchObject({ code: 'failed' });
+  });
+
+  it('reports a failed log or counts read instead of returning a successful empty snapshot', async () => {
+    const path = await repository();
+    const worker = await git.createWorktree(path, { title: 'Broken reads' });
+    await writeFile(join(worker.path, 'src/app.ts'), 'changed\n');
+    await git.commitAll(worker.path, 'Change a line');
+    for (const flag of ['--format=%H%x00%h%x00%s%x00%an%x00%aI', '--numstat']) {
+      const failed = new GitService({ exec: (command, args, options) => args.includes(flag)
+        ? Promise.resolve({ code: 1, stdout: '', stderr: 'could not read Git data' })
+        : real(command, args, options) });
+      await expect(failed.compare(path, { base: 'main', branch: worker.branch })).rejects.toMatchObject({
+        code: 'failed', message: 'could not read Git data',
+      });
+    }
+  });
+
+  it('shows unavailable bytes honestly and preserves an unusual path', async () => {
+    const path = await repository();
+    const worker = await git.createWorktree(path, { title: 'Large and binary data' });
+    await writeFile(join(worker.path, 'binary.dat'), Buffer.from([65, 0, 66]));
+    await writeFile(join(worker.path, 'large.txt'), 'é'.repeat(150_000));
+    await writeFile(join(worker.path, 'odd\tname.txt'), 'a\nb\n');
+    const commit = await git.commitAll(worker.path, 'Compare complete metadata');
+    const diff = await git.compare(path, { base: 'main', branch: worker.branch, from: worker.baseCommit });
+    expect(diff.head).toBe(commit?.sha);
+    expect(diff.files).toMatchObject([
+      { path: 'binary.dat', before: '', after: '', binary: true },
+      { path: 'large.txt', before: '', truncated: true, additions: 1, deletions: 0 },
+      { path: 'odd\tname.txt', before: '', after: 'a\nb\n', additions: 2, deletions: 0 },
+    ]);
+    expect(Buffer.byteLength(diff.files[1]!.after)).toBe(256 * 1024);
   });
 });
 
@@ -573,7 +712,7 @@ describe('reviewing a branch after it landed', () => {
 
     const before = await git.compare(path, { base: 'main', branch: worker.branch, from: worker.baseCommit });
     expect(before.empty).toBe(false);
-    await git.integrate(path, { target: 'main', branch: worker.branch });
+    await git.integrate(path, { target: 'main', branch: worker.branch, expectedHead: (await run(path, ['rev-parse', worker.branch])).trim() });
 
     const after = await git.compare(path, { base: 'main', branch: worker.branch, from: worker.baseCommit });
     expect(after.empty).toBe(false);

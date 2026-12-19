@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { RpcEvent, SessionEvent, ToolResult } from '@extendo/contracts';
+import type { ApprovalRequest, RpcEvent, SessionEvent, SessionEventInput, ToolResult } from '@extendo/contracts';
 import type { Message } from '@extendo/contracts';
 import { reduceSession, written, type SessionView } from './useSession';
 
@@ -7,9 +7,45 @@ const start = (revision = 0): SessionView => ({
   sessionId: 'session-1', messages: [], approvals: [], connected: true, loading: false, lastSeq: 0, tokens: 0, revision,
 });
 
-function step(seq: number, data: SessionEvent): RpcEvent {
+function step(seq: number, data: SessionEventInput): RpcEvent {
   return { event: 'session/event', data: { sessionId: 'session-1', event: { ...data, seq, ts: new Date(seq).toISOString() } as SessionEvent } } as RpcEvent;
 }
+
+describe('the live transcript', () => {
+  it('folds author, report, and replay cursor without accepting unrelated events', () => {
+    const inputs = (['person', 'captain', 'system', undefined] as const).map((author, i) =>
+      step(i + 1, { type: 'user/message', data: { messageId: String(i), turnId: 't', content: 'Same text', author } }),
+    );
+    const wake = step(5, { type: 'crew/wake', data: {
+      workerId: 'worker', workerSessionId: 'worker-session', title: 'Readme worker',
+      turnId: 'worker-turn', outcome: 'completed', report: 'Updated the readme.',
+    } });
+    const state = [...inputs, wake, wake, { event: 'agent/error', data: { sessionId: 'worker-session', turnId: 't', message: 'Unrelated' } } as const]
+      .reduce(reduceSession, start());
+    expect(state.messages).toEqual([
+      { role: 'user', id: '0', turnId: 't', content: 'Same text', author: 'person' },
+      { role: 'user', id: '1', turnId: 't', content: 'Same text', author: 'captain' },
+      { role: 'user', id: '2', turnId: 't', content: 'Same text', author: 'system' },
+      { role: 'user', id: '3', turnId: 't', content: 'Same text' },
+      expect.objectContaining({ role: 'notice', title: 'Readme worker', content: 'Updated the readme.' }),
+    ]);
+    expect(state.error).toBeUndefined();
+  });
+
+  it('clears a settled approval by call, step and turn instead of by text', () => {
+    const pending: ApprovalRequest = {
+      requestId: 'a', sessionId: 'session-1', turnId: 't', stepId: 'step-1', oneShot: true, cwd: '/worker',
+      call: { id: 'tool', name: 'shell', input: { command: 'pnpm test' } },
+    };
+    const other: ApprovalRequest = { ...pending, requestId: 'b', stepId: 'step-2' };
+    const initial = [pending, pending, other].reduce((state, data) => reduceSession(state, { event: 'tool/approval', data }), start());
+    expect(initial.approvals).toEqual([pending, other]);
+    const state = reduceSession(initial, result(1, 'tool', 'shell', true));
+    expect(state.approvals).toEqual([other]);
+    expect(reduceSession(state, { event: 'tool/approval-answered', data: { sessionId: 'session-1', requestId: 'b', decision: 'deny' } })
+      .approvals).toEqual([]);
+  });
+});
 
 function result(seq: number, callId: string, name: string, isError = false): RpcEvent {
   const output: ToolResult = { callId, name, output: {}, isError };

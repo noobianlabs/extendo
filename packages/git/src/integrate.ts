@@ -1,18 +1,13 @@
-import type { IntegrationResult } from '@extendo/contracts';
+import { fullObjectIdPattern, type IntegrationResult } from '@extendo/contracts';
 import type { Exec } from './exec.js';
 import { firstLine, GitError } from './errors.js';
 
 async function git(exec: Exec, cwd: string, args: string[], timeoutMs?: number) {
-  return exec('git', args, { cwd, timeoutMs });
+  return exec('git', args, { cwd, timeoutMs, env: { GIT_NO_REPLACE_OBJECTS: '1' } });
 }
 
-async function refExists(exec: Exec, root: string, branch: string): Promise<boolean> {
-  const found = await git(exec, root, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`]);
-  return found.code === 0;
-}
-
-async function head(exec: Exec, root: string, ref: string): Promise<string> {
-  const found = await git(exec, root, ['rev-parse', '--verify', `${ref}^{commit}`]);
+async function tip(exec: Exec, root: string, ref: string): Promise<string> {
+  const found = await git(exec, root, ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`]);
   if (found.code !== 0) throw new GitError('failed', `Could not read ${ref}`);
   return found.stdout.trim();
 }
@@ -45,10 +40,10 @@ async function scratchMerge(exec: Exec, root: string, target: string, branch: st
 
 /** The checkout that currently has `branch` checked out, if one does. */
 async function checkoutOf(exec: Exec, root: string, branch: string): Promise<string | undefined> {
-  const list = await git(exec, root, ['worktree', 'list', '--porcelain']);
-  if (list.code !== 0) return undefined;
-  for (const block of list.stdout.split(/\n\n+/)) {
-    const lines = block.split('\n').map((line) => line.trim()).filter(Boolean);
+  const list = await git(exec, root, ['worktree', 'list', '--porcelain', '-z']);
+  if (list.code !== 0) throw new GitError('failed', firstLine(list.stderr) || 'Could not read the target checkout');
+  for (const block of list.stdout.split('\0\0')) {
+    const lines = block.split('\0');
     const path = lines[0]?.startsWith('worktree ') ? lines[0].slice('worktree '.length) : undefined;
     if (path && lines.includes(`branch refs/heads/${branch}`)) return path;
   }
@@ -58,6 +53,8 @@ async function checkoutOf(exec: Exec, root: string, branch: string): Promise<str
 export interface IntegrateInput {
   target: string;
   branch: string;
+  expectedHead: string;
+  guard?: () => void;
   /** The merge commit's subject; the fast-forward case has none because it creates no commit. */
   message?: string;
 }
@@ -75,28 +72,46 @@ export async function integrateBranch(exec: Exec, root: string, input: Integrate
   const branch = input.branch.trim();
   if (!target || !branch) throw new GitError('failed', 'Name both the branch to land and the branch to land it on');
   if (target === branch) throw new GitError('unsafe', `${target} is already the branch being landed`);
-  if (!await refExists(exec, root, target)) throw new GitError('failed', `There is no branch named ${target} to land on`);
-  if (!await refExists(exec, root, branch)) throw new GitError('failed', `There is no branch named ${branch} to land`);
+  if (typeof input.expectedHead !== 'string' || !fullObjectIdPattern.test(input.expectedHead)) {
+    throw new GitError('invalid-review', 'Provide the full reviewed commit ID as expectedHead');
+  }
+  const expectedHead = input.expectedHead.toLowerCase();
+  const targetRef = `refs/heads/${target}`;
+  const workerRef = `refs/heads/${branch}`;
+  const previous = await tip(exec, root, targetRef);
+  async function assertReviewedTip() {
+    const actualHead = await tip(exec, root, workerRef);
+    if (expectedHead.length !== actualHead.length) {
+      throw new GitError('invalid-review', 'expectedHead must match this repository’s full object ID format');
+    }
+    if (actualHead !== expectedHead) {
+      throw new GitError('stale-review', `You reviewed ${expectedHead}. ${branch} is now at ${actualHead}. Review the new revision.`, { expectedHead, actualHead });
+    }
+  }
+  await assertReviewedTip();
+  const incoming = expectedHead;
 
-  const previous = await head(exec, root, `refs/heads/${target}`);
-  const incoming = await head(exec, root, `refs/heads/${branch}`);
-
-  const ancestry = await git(exec, root, ['merge-base', '--is-ancestor', target, branch]);
-  const fastForward = ancestry.code === 0;
-  if (fastForward && previous === incoming) {
+  async function ancestor(older: string, newer: string) {
+    const ancestry = await git(exec, root, ['merge-base', '--is-ancestor', older, newer]);
+    if (ancestry.code > 1) throw new GitError('failed', firstLine(ancestry.stderr) || 'Could not read branch ancestry');
+    return ancestry.code === 0;
+  }
+  if (await ancestor(incoming, previous)) {
     throw new GitError('unsafe', `${branch} has no commit that ${target} does not already carry`);
   }
+  const fastForward = await ancestor(previous, incoming);
 
   const checkout = await checkoutOf(exec, root, target);
   if (checkout) {
-    const status = await git(exec, checkout, ['status', '--porcelain']);
-    if (status.code === 0 && status.stdout.trim()) {
+    const status = await git(exec, checkout, ['status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none']);
+    if (status.code !== 0) throw new GitError('failed', `Could not read the status of ${checkout}`);
+    if (status.stdout.trim()) {
       throw new GitError('unsafe', `${checkout} has uncommitted changes on ${target}. Commit or stash them before landing ${branch}.`, { checkout });
     }
   }
 
-  const scratch = fastForward ? { paths: [], tree: undefined, message: '' } as Conflict : await scratchMerge(exec, root, target, branch);
-  if (scratch.paths.length) {
+  const scratch = fastForward ? undefined : await scratchMerge(exec, root, previous, incoming);
+  if (scratch?.paths.length) {
     const listed = scratch.paths.slice(0, 20);
     throw new GitError(
       'conflict',
@@ -107,33 +122,39 @@ export async function integrateBranch(exec: Exec, root: string, input: Integrate
 
   const subject = input.message?.trim() || `Merge branch '${branch}' into ${target}`;
   let commit = incoming;
-  if (checkout) {
-    const merged = fastForward
-      ? await git(exec, checkout, ['merge', '--ff-only', branch], 120_000)
-      : await git(exec, checkout, ['merge', '--no-ff', '--no-edit', '-m', subject, branch], 120_000);
-    if (merged.code !== 0) {
-      await git(exec, checkout, ['merge', '--abort']);
-      throw new GitError('failed', firstLine(merged.stderr || merged.stdout) || `git could not land ${branch} on ${target}`);
-    }
-    commit = await head(exec, checkout, 'HEAD');
-  } else if (fastForward) {
-    const moved = await git(exec, root, ['update-ref', '-m', `extendo: land ${branch}`, `refs/heads/${target}`, incoming, previous]);
-    if (moved.code !== 0) throw new GitError('failed', firstLine(moved.stderr) || `Could not move ${target}`);
-  } else {
-    if (!scratch.tree) throw new GitError('failed', `git did not write a merge tree for ${branch}`);
+  if (!fastForward) {
+    if (!scratch?.tree) throw new GitError('failed', `git did not write a merge tree for ${branch}`);
     const created = await git(exec, root, ['commit-tree', scratch.tree, '-p', previous, '-p', incoming, '-m', subject]);
     if (created.code !== 0) throw new GitError('failed', firstLine(created.stderr) || 'Could not create the merge commit');
     commit = created.stdout.trim();
-    const moved = await git(exec, root, ['update-ref', '-m', `extendo: land ${branch}`, `refs/heads/${target}`, commit, previous]);
-    if (moved.code !== 0) throw new GitError('failed', firstLine(moved.stderr) || `Could not move ${target}`);
   }
 
-  const after = await head(exec, root, `refs/heads/${target}`);
+  await assertReviewedTip();
+  const actualTarget = await tip(exec, root, targetRef);
+  if (actualTarget !== previous || await checkoutOf(exec, root, target) !== checkout) {
+    throw new GitError('unsafe', `${target} changed during integration. Re-read the branch before landing.`, { expectedTargetHead: previous, actualTargetHead: actualTarget });
+  }
+  if (checkout) {
+    const symbolic = await git(exec, checkout, ['symbolic-ref', '--quiet', 'HEAD']);
+    if (symbolic.code !== 0 || symbolic.stdout.trim() !== targetRef) {
+      throw new GitError('unsafe', `${checkout} is no longer on ${target}. Re-read the branch before landing.`, { checkout, target });
+    }
+  }
+  input.guard?.();
+  const moved = checkout
+    ? await git(exec, checkout, ['merge', '--ff-only', '--no-autostash', '--no-overwrite-ignore', commit], 120_000)
+    : await git(exec, root, ['update-ref', '-m', `extendo: land ${branch}`, targetRef, commit, previous]);
+  if (moved.code !== 0) {
+    throw new GitError('failed', firstLine(moved.stderr || moved.stdout) || `Could not move ${target}`);
+  }
+
+  const after = await tip(exec, root, targetRef);
   if (after !== commit) throw new GitError('failed', `${target} did not move to the merge result; it is at ${after}`);
   const subjectResult = await git(exec, root, ['log', '-1', '--format=%s', commit]);
   return {
     target,
     branch,
+    head: incoming,
     commit,
     shortCommit: commit.slice(0, 7),
     mode: fastForward ? 'fast-forward' : 'merge',

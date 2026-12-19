@@ -11,7 +11,11 @@ import { decideOrigin, describeOrigin, isAllowedOrigin, resolveOriginPolicy, typ
 const selection = z.string().trim().min(1).max(256);
 const title = z.string().trim().min(1).max(240);
 const projectInput = z.object({ path: z.string().trim().min(1).max(4096), name: title.optional() });
-const threadInput = z.object({ projectId: selection.optional(), title: title.optional(), provider: selection.optional(), model: selection.optional() });
+const threadInput = z.object({
+  projectId: selection.optional(), title: title.optional(), provider: selection.optional(), model: selection.optional(),
+  role: z.enum(['standalone', 'captain']).optional(),
+  expectedBranch: z.string().min(1).optional(), requestId: z.string().uuid().optional(),
+});
 const settingsInput = z.object({ provider: selection, model: selection.optional() });
 
 async function body<T>(read: () => Promise<unknown>, schema: z.ZodType<T>): Promise<T> {
@@ -37,7 +41,13 @@ export interface HttpOptions {
 
 export function createHttpApp(runtime: Runtime, options: HttpOptions = {}): Hono {
   const app = new Hono();
-  const { agent, workspace, sessions } = runtime;
+  const { workspace, sessions } = runtime;
+  const captainBase = async (path: string) => {
+    try { return await runtime.git.baseBranch(path); }
+    catch {
+      throw new HTTPException(400, { message: 'Check out a local Git branch with a first commit, or start a standalone thread.' });
+    }
+  };
   const policy = options.origin ?? resolveOriginPolicy(options);
 
   app.use('*', async (c, next) => {
@@ -72,22 +82,38 @@ export function createHttpApp(runtime: Runtime, options: HttpOptions = {}): Hono
   app.post('/api/projects', async (c) => {
     const input = await body(() => c.req.json(), projectInput);
     try { return c.json(workspace.openProject(input.path, input.name), 201); }
-    catch { return c.json({ error: 'That local directory could not be opened' }, 400); }
+    catch { return c.json({ error: 'That local directory could not be opened. Check its path and read permissions.' }, 400); }
+  });
+  app.get('/api/projects/:id/captain-base', async (c) => {
+    const project = workspace.project(c.req.param('id'));
+    if (!project) return c.json({ error: 'Open the project again before creating a captain.' }, 404);
+    return c.json({ branch: await captainBase(project.path) });
   });
   app.get('/api/threads', async (c) => c.json(await runtime.viewer.list(c.req.query('projectId'))));
   app.post('/api/threads', async (c) => {
     const input = await body(() => c.req.json(), threadInput);
-    const project = input.projectId ? workspace.project(input.projectId) : workspace.projects()[0];
+    const captain = input.role === 'captain';
+    const project = input.projectId ? workspace.project(input.projectId) : captain ? undefined : workspace.projects()[0];
     if (!project) return c.json({ error: 'Open a project before creating a thread' }, 404);
+    const branch = captain ? await captainBase(project.path) : undefined;
+    if (input.expectedBranch && input.expectedBranch !== branch) {
+      return c.json({ error: 'The checked-out branch changed. Re-read the branch before creating a captain.' }, 409);
+    }
+    if (input.requestId && workspace.thread(input.requestId)) {
+      return c.json({ error: 'This request already created a thread. Check the board before trying again.' }, 409);
+    }
     const settings = workspace.settings();
     const provider = input.provider ?? settings.provider;
+    let model;
     try {
-      const model = runtime.model(provider, input.model ?? (settings.provider === provider ? settings.model : undefined));
-      const created = workspace.createThread(sessions, project, { ...model, title: input.title ?? 'New thread' });
-      return c.json(await runtime.viewer.get(created.sessionId), 201);
+      model = runtime.model(provider, input.model ?? (settings.provider === provider ? settings.model : undefined));
     } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : 'Could not create thread' }, 400);
+      return c.json({ error: error instanceof Error ? error.message : 'Check the provider and model in Settings.' }, 400);
     }
+    const created = workspace.createThread(sessions, project, {
+      ...model, role: input.role, branch, title: input.title ?? (captain ? 'New captain' : 'New thread'),
+    }, input.requestId);
+    return c.json(await runtime.viewer.get(created.sessionId), 201);
   });
   app.get('/api/sessions/:id', (c) => {
     const id = c.req.param('id');

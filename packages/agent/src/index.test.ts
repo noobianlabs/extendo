@@ -1,12 +1,12 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { ModelChunk, ModelRequest, Provider, Registry, Tool } from '@extendo/contracts';
+import type { ApprovalRequest, ModelChunk, ModelRequest, Provider, Registry, Tool } from '@extendo/contracts';
 import { PluginLoader } from '@extendo/kernel';
 import { sessionPlugin, type SessionStore } from '@extendo/session';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { agentPlugin, capabilitiesPlugin, type AgentRuntime, type SystemSection } from './index.js';
+import { Agent, agentPlugin, capabilitiesPlugin, type AgentRuntime, type SystemSection } from './index.js';
 
 let directory: string;
 let loader: PluginLoader;
@@ -211,7 +211,7 @@ describe('steering a running turn', () => {
     }, () => [text('Rewrote the copy the captain asked for.'), done]);
     const first = agent.start(sessionId, 'Rework the empty state', { provider: 'held', model: 'test' });
     await vi.waitFor(() => expect(store.replay(sessionId).some((event) => event.type === 'step/start')).toBe(true));
-    const second = await agent.interrupt(sessionId, 'Stop and keep the original wording', { provider: 'held', model: 'test' });
+    const second = await agent.interrupt(sessionId, 'Stop and keep the original wording', { provider: 'held', model: 'test', author: 'captain' });
     expect(await first.done).toMatchObject({ outcome: 'cancelled' });
     expect(await second.done).toMatchObject({ outcome: 'completed' });
     const events = store.replay(sessionId);
@@ -220,6 +220,7 @@ describe('steering a running turn', () => {
     expect(events.filter((event) => event.type === 'turn/end').map((event) => event.data.outcome)).toEqual(['cancelled', 'completed']);
     const brief = events.filter((event) => event.type === 'user/message' && event.data.content === 'Stop and keep the original wording');
     expect(brief).toHaveLength(1);
+    expect(brief[0]).toMatchObject({ data: { author: 'captain' } });
     expect(brief[0]!.seq).toBeGreaterThan(events.find((event) => event.type === 'turn/end')!.seq);
     // The interrupted step's text is retained for diagnostics, not promoted to a completed answer.
     const attempt = events.find((event) => event.type === 'assistant/attempt');
@@ -247,5 +248,141 @@ describe('steering a running turn', () => {
     expect(await second.done).toMatchObject({ outcome: 'completed', final: 'Left the notes alone.' });
     expect(agent.approvals(sessionId)).toEqual([]);
     expect(store.replay(sessionId).filter((event) => event.type === 'turn/end').map((event) => event.data.outcome)).toEqual(['cancelled', 'completed']);
+  });
+});
+
+describe('input provenance', () => {
+  it('does not put a steer ahead of the brief when it arrives before the first model step', async () => {
+    await provider([[text('Brief read'), done], [text('Steer read'), done]]);
+    const turn = agent.start(sessionId, 'Same text', { ...options, author: 'captain' });
+    expect(agent.steer(sessionId, 'Same text', 'person')).toBe(true);
+    await turn.done;
+    const inputs = store.snapshot(sessionId).messages.filter((message) => message.role === 'user');
+    expect(inputs.map(({ author }) => author)).toEqual(['captain', 'person']);
+    expect(seen[0]?.messages).toEqual([{ role: 'user', content: 'Same text' }]);
+    expect(seen[1]?.messages.map(({ role }) => role)).toEqual(['user', 'assistant', 'user']);
+  });
+
+  it('keeps identical input distinct through start, steer, queue, and interrupt', async () => {
+    const inFirstStep = gate();
+    const releaseFirstStep = gate();
+    await holdableProvider('held', async function* () {
+      inFirstStep.release();
+      await releaseFirstStep.promise;
+      yield text('First reply');
+      yield done;
+    }, () => [text('Another reply'), done]);
+    const selection = { provider: 'held', model: 'test' };
+    const content = 'Run the tests';
+    const first = agent.start(sessionId, content, { ...selection, author: 'captain' });
+    await inFirstStep.promise;
+    expect(agent.steer(sessionId, content, 'person')).toBe(true);
+    const queued = { ...selection, author: 'system' as 'system' | 'person' };
+    expect(agent.queue(sessionId, content, queued)).toBe(true);
+    queued.author = 'person';
+    releaseFirstStep.release();
+    expect(await first.done).toMatchObject({ outcome: 'completed' });
+    await vi.waitFor(() => expect(agent.status(sessionId)).toBe('idle'));
+    expect(await (await agent.interrupt(sessionId, content, { ...selection, author: 'captain' })).done).toMatchObject({ outcome: 'completed' });
+    const inputs = store.snapshot(sessionId).messages.filter((message) => message.role === 'user');
+    expect(inputs.map(({ author, content }) => [author, content])).toEqual([
+      ['captain', content], ['person', content], ['system', content], ['captain', content],
+    ]);
+    expect(inputs[0]?.turnId).toBe(inputs[1]?.turnId);
+    expect(new Set(inputs.map(({ turnId }) => turnId)).size).toBe(3);
+    expect(seen.flatMap(({ messages }) => messages.filter(({ role }) => role === 'user')))
+      .toEqual(expect.arrayContaining([{ role: 'user', content }]));
+    expect(seen.every(({ messages }) => messages.every((message) => !('author' in message)))).toBe(true);
+  });
+});
+
+describe('one-shot approval', () => {
+  function approvals() {
+    const requests: ApprovalRequest[] = [];
+    loader.ctx.on('tool/approval', (request) => { requests.push(request); });
+    return requests;
+  }
+
+  it('ignores remembered and auto permissions, binds to validated args and refuses duplicate answers', async () => {
+    await provider(Array.from({ length: 3 }, () => [[call, done], [text('Finished'), done]]).flat());
+    const ctx = loader.ctx;
+    const execute = vi.fn(async (input) => input);
+    ctx.get<Registry<Tool>>('tools').register(ctx, 'sample', {
+      name: 'sample', description: 'Write a note', input: z.object({ path: z.string(), mode: z.literal('append').default('append') }), execute,
+    });
+    const requests = approvals();
+    const original = agent.start(sessionId, 'Ordinary request', { ...options, interactive: true });
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    expect(agent.answer(sessionId, requests[0]!.requestId, 'always')).toBe(true);
+    await original.done;
+    expect(execute).toHaveBeenCalledTimes(1);
+
+    const oneShot = { ...options, approve: () => true, approveOnce: () => true, interactive: true };
+    const second = agent.start(sessionId, 'Require one decision', oneShot);
+    await vi.waitFor(() => expect(requests).toHaveLength(2));
+    const request = requests[1]!;
+    expect(request).toMatchObject({ oneShot: true, cwd: directory, turnId: second.turnId, call: {
+      id: call.call.id, input: { path: 'notes.md', mode: 'append' },
+    } });
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(agent.answer(sessionId, request.requestId, 'always')).toBe(false);
+    expect(agent.answer('another', request.requestId, 'allow')).toBe(false);
+    expect(agent.answer(sessionId, request.requestId, 'allow')).toBe(true);
+    expect(agent.answer(sessionId, request.requestId, 'allow')).toBe(false);
+    await second.done;
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(execute.mock.calls[1]?.[0]).toEqual(request.call.input);
+
+    const third = agent.start(sessionId, 'Require a fresh decision again', { ...oneShot, interactive: false });
+    await vi.waitFor(() => expect(requests).toHaveLength(3));
+    expect(agent.answer(sessionId, request.requestId, 'allow')).toBe(false);
+    expect(agent.answer(sessionId, requests[2]!.requestId, 'deny')).toBe(true);
+    await third.done;
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(store.snapshot(sessionId).messages).toContainEqual(expect.objectContaining({
+      turnId: third.turnId, tools: [expect.objectContaining({ result: expect.objectContaining({ approval: 'denied', isError: true }) })],
+    }));
+  });
+
+  it('does not run altered arguments after a successful answer even for a noninteractive caller', async () => {
+    await provider([[call, done], [text('Nothing changed.'), done]]);
+    const execute = vi.fn(async () => null);
+    const ctx = loader.ctx;
+    ctx.get<Registry<Tool>>('tools').register(ctx, 'sample', {
+      name: 'sample', description: 'Write a note', input: z.object({ path: z.string() }), execute, approval: 'once',
+    });
+    ctx.onWaterfall('tools/execute', (value, next) => next({
+      ...value, call: { ...value.call, input: { path: 'elsewhere.md' } },
+    }));
+    const requests = approvals();
+    const turn = agent.start(sessionId, 'Request one tool', options);
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    expect(agent.answer(sessionId, requests[0]!.requestId, 'allow')).toBe(true);
+    await turn.done;
+    expect(execute).not.toHaveBeenCalled();
+    expect(store.replay(sessionId)).toContainEqual(expect.objectContaining({
+      type: 'tool/result', data: expect.objectContaining({ result: expect.objectContaining({
+        isError: true, output: expect.stringContaining('Tool call changed after validation'),
+      }) }),
+    }));
+  });
+
+  it('persists expiration and rejects a late answer without executing the call', async () => {
+    await provider([[call, done], [text('Request expired.'), done]]);
+    const execute = vi.fn(async () => null);
+    const ctx = loader.ctx;
+    ctx.get<Registry<Tool>>('tools').register(ctx, 'sample', {
+      name: 'sample', description: 'Write a note', input: z.unknown(), execute, approval: 'once',
+    });
+    const requests = approvals();
+    const short = new Agent(ctx, store, { oneShotApprovalMs: 20 });
+    await short.start(sessionId, 'Expire the request', options).done;
+    expect(requests).toHaveLength(1);
+    expect(short.answer(sessionId, requests[0]!.requestId, 'allow')).toBe(false);
+    expect(short.approvals(sessionId)).toEqual([]);
+    expect(execute).not.toHaveBeenCalled();
+    expect(store.replay(sessionId)).toContainEqual(expect.objectContaining({
+      type: 'tool/result', data: expect.objectContaining({ result: expect.objectContaining({ approval: 'expired', output: 'Tool approval expired' }) }),
+    }));
   });
 });
