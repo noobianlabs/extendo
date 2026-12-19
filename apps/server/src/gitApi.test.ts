@@ -1,8 +1,8 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { GitView, Thread, WorktreeView } from '@extendo/contracts';
+import type { BranchDiff, FileChange, GitView, Project, SessionSnapshot, Thread, WorktreeView } from '@extendo/contracts';
 import { GitService } from '@extendo/git';
 import { startServer, type ExtendoServer } from './index.js';
 
@@ -13,14 +13,20 @@ interface Booted {
   close(): Promise<void>;
 }
 
-async function boot(git?: GitService): Promise<Booted> {
-  const dataDir = await mkdtemp(join(tmpdir(), 'extendo-gitapi-'));
-  const server = await startServer({ dataDir, port: 0, env: {}, git });
+async function boot(git?: GitService, { linked = false, seed = true } = {}): Promise<Booted> {
+  const directory = await mkdtemp(join(tmpdir(), 'extendo-gitapi-'));
+  const dataDir = linked ? join(directory, 'link') : directory;
+  if (linked) {
+    const real = join(directory, 'real');
+    await mkdir(real);
+    await symlink(real, dataDir, 'dir');
+  }
+  const server = await startServer({ dataDir, port: 0, env: {}, git, seed });
   return {
     url: server.url, dataDir, server,
     async close() {
       await server.close();
-      await rm(dataDir, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true });
     },
   };
 }
@@ -49,6 +55,82 @@ async function git(cwd: string, args: string[]): Promise<string> {
   const { stdout } = await promisify(execFile)('git', args, { cwd, encoding: 'utf8' });
   return stdout;
 }
+
+describe('canonical checkout paths', () => {
+  it('opens an aliased project once and returns the physical checkout for a worktree and its diff', async () => {
+    const app = await boot(undefined, { seed: false });
+    try {
+      const real = join(app.dataDir, 'real');
+      const root = join(real, 'repo');
+      const link = join(app.dataDir, 'link');
+      const storage = join(app.dataDir, 'storage');
+      await mkdir(root, { recursive: true });
+      await mkdir(storage);
+      await symlink(real, link, 'dir');
+      await symlink(storage, join(real, 'repo.worktrees'), 'dir');
+      const alias = join(link, 'repo');
+      await git(alias, ['init', '-b', 'main']);
+      await git(alias, ['config', 'user.name', 'Extendo fixture']);
+      await git(alias, ['config', 'user.email', 'fixture@example.test']);
+      await writeFile(join(alias, 'README.md'), 'Before\n');
+      await git(alias, ['add', 'README.md']);
+      await git(alias, ['commit', '-m', 'Start fixture']);
+
+      const open = (path: string) => send<Project>(app, '/api/projects', { method: 'POST', body: JSON.stringify({ path }) });
+      const { status, body: project } = await open(alias);
+      expect(status).toBe(201);
+      expect(project.path).toBe(await realpath(root));
+      expect(await open(root)).toEqual({ status: 201, body: project });
+      expect(await get<Project[]>(app, '/api/projects')).toEqual([project]);
+      const shared = await get<GitView>(app, `/api/git/status?projectId=${project.id}`);
+      expect(shared.checkout.path).toBe(project.path);
+      expect(shared.status.root).toBe(project.path);
+      expect(shared.worktrees.find(({ current }) => current)?.path).toBe(project.path);
+
+      const thread = await send<Thread>(app, '/api/threads', {
+        method: 'POST', body: JSON.stringify({ title: 'Edit readme', projectId: project.id }),
+      });
+      expect(thread.status).toBe(201);
+      const { sessionId } = thread.body;
+      const created = await send<WorktreeView>(app, '/api/git/worktree', {
+        method: 'POST', body: JSON.stringify({ sessionId }),
+      });
+      expect(created.status).toBe(201);
+      const physical = join(await realpath(storage), 'extendo-edit-readme');
+      expect(created.body.checkout).toEqual({ path: physical, worktree: physical, sessionId });
+      expect(created.body.thread).toMatchObject({ cwd: physical, worktree: physical });
+      expect((await get<SessionSnapshot>(app, `/api/sessions/${sessionId}`)).session.cwd).toBe(physical);
+      expect(created.body.status.root).toBe(physical);
+      expect(created.body.worktrees.find(({ current }) => current)?.path).toBe(physical);
+      expect((await git(created.body.checkout.path, ['rev-parse', '--show-toplevel'])).trim()).toBe(physical);
+
+      await writeFile(join(physical, 'README.md'), 'After\n');
+      const diff = await get<FileChange>(app, `/api/git/diff?sessionId=${sessionId}&path=README.md`);
+      expect(diff).toMatchObject({ path: 'README.md', before: 'Before\n', after: 'After\n' });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('reports the same physical path for seeded worktrees and their Git review', async () => {
+    const app = await boot(undefined, { linked: true });
+    try {
+      const thread = await demoThread(app, 'Rework the empty-state copy');
+      const physical = await realpath(thread.worktree!);
+      const view = await get<GitView>(app, `/api/git/status?sessionId=${thread.sessionId}`);
+      expect(thread).toMatchObject({ cwd: physical, worktree: physical });
+      expect(view.checkout).toEqual({ path: physical, worktree: physical, sessionId: thread.sessionId });
+      expect((await get<SessionSnapshot>(app, `/api/sessions/${thread.sessionId}`)).session.cwd).toBe(physical);
+      expect(view.status.root).toBe(physical);
+      expect(view.worktrees.find(({ current }) => current)?.path).toBe(physical);
+      const diff = await get<BranchDiff>(app, `/api/crew/${thread.id}/diff`);
+      expect(diff).toMatchObject({ head: view.status.head, branch: view.status.branch });
+      expect(diff.files.map(({ path }) => path)).toContain('apps/web/src/search/EmptyState.tsx');
+    } finally {
+      await app.close();
+    }
+  });
+});
 
 describe('the demo checkout', () => {
   let app: Booted;
@@ -207,10 +289,11 @@ describe('a thread in its own worktree', () => {
     const removed = await send<WorktreeView>(app, `/api/git/worktree?sessionId=${thread.sessionId}`, { method: 'DELETE' });
     expect(removed.status).toBe(200);
     expect(removed.body.thread.worktree).toBeUndefined();
-    expect(removed.body.checkout.path).toBe(join(app.dataDir, 'demo', 'northstar-ui'));
+    const root = await realpath(join(app.dataDir, 'demo', 'northstar-ui'));
+    expect(removed.body.checkout.path).toBe(root);
     expect(removed.body.status.branch).toBe('main');
     const listed = await get<Thread[]>(app, '/api/threads');
-    expect(listed.find((entry) => entry.id === thread.id)?.cwd).toBe(join(app.dataDir, 'demo', 'northstar-ui'));
+    expect(listed.find((entry) => entry.id === thread.id)?.cwd).toBe(root);
   });
 
   it('names the uncommitted work before it removes a dirty worktree', async () => {

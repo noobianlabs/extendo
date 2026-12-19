@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Project, PullRequest, SubagentActivity } from '@extendo/contracts';
 import type { SessionStore } from '@extendo/session';
@@ -88,10 +88,11 @@ export async function seedDemo({ workspace, sessions, dataDir }: DemoSeed): Prom
 
 /** Puts a thread in the worktree its branch really has, so its checkout and its label agree. */
 function useCheckout(workspace: WorkspaceState, sessions: SessionStore, thread: { sessionId: string }, branch: string, checkout?: DemoCheckout): void {
-  const path = checkout?.worktrees[branch];
-  if (!path) return;
-  workspace.setThreadCheckout(thread.sessionId, { cwd: path, branch, worktree: path });
-  sessions.move(thread.sessionId, path);
+  const worktree = checkout?.worktrees[branch];
+  if (!worktree) return;
+  const cwd = realpathSync(worktree);
+  workspace.setThreadCheckout(thread.sessionId, { cwd, branch, worktree: cwd });
+  sessions.move(thread.sessionId, cwd);
 }
 
 function seedFinishedThread(workspace: WorkspaceState, sessions: SessionStore, project: Project, checkout?: DemoCheckout): void {

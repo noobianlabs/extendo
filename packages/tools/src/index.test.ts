@@ -1,4 +1,4 @@
-import { link, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { link, mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Ctx, ToolCtx } from '@extendo/contracts';
@@ -11,7 +11,7 @@ let ctx: ToolCtx;
 const calls: string[] = [];
 
 beforeEach(async () => {
-  cwd = await mkdtemp(join(tmpdir(), 'extendo-tools-'));
+  cwd = await realpath(await mkdtemp(join(tmpdir(), 'extendo-tools-')));
   await mkdir(join(cwd, 'src'));
   await writeFile(join(cwd, 'src', 'notes.md'), 'Hello\nSuites are ready.\n');
   await writeFile(join(cwd, '.env'), 'PRIVATE_VALUE=fixture');
