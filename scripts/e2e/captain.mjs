@@ -41,6 +41,11 @@ const url = `http://127.0.0.1:${endpoint.address().port}/v1`;
 const server = await startServer({
   dataDir: join(directory, 'workspace'), port: 0, seed: false, webRoot: join(root, 'apps/web/dist'),
   env: { OPENAI_BASE_URL: url, OPENAI_MODEL: model, OPENAI_API_KEY: 'local-fixture-only' },
+  codex: {
+    info: () => ({ id: 'codex', name: 'Codex CLI', model: 'CLI default', configured: true, workerOnly: true }),
+    test: async () => ({ ok: true, latencyMs: 0 }),
+    turn: () => { throw new Error('The regular-thread fixture must not start Codex'); },
+  },
 });
 const browser = await launch();
 const { page } = await session(browser);
@@ -199,6 +204,36 @@ try {
   assert.equal(await rows.count(), 2);
   assert.equal(await selected.getAttribute('aria-current'), 'page');
   console.log('Real worktree, live insertion, issue, reconnect, no-change settlement and archive:', worker.threadId);
+
+  const standalone = workspace.threads().find(({ role }) => role === 'standalone');
+  server.runtime.providerConfig.save('deepseek', { apiKey: 'local-fixture-only', baseUrl: url, model: 'other-local-model' });
+  await page.reload();
+  await page.locator(`[data-thread-row="${standalone.id}"]`).click();
+  await page.getByRole('button', { name: /^Settings · OpenAI compatible$/ }).click();
+  await dialog.getByLabel('Provider', { exact: true }).selectOption('codex');
+  await button(dialog, 'Save settings').click();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(server.runtime.settings().provider, 'codex');
+  const composer = page.getByRole('textbox', { name: 'Message', exact: true });
+  const picker = page.locator('.extendo-chrome-picker');
+  await composer.fill('Send with the existing API provider');
+  await composer.press('Enter');
+  await page.getByText('Read complete.', { exact: true }).waitFor();
+  assert.equal(calls.at(-1).model, model);
+  await picker.getByRole('button', { name: /OpenAI compatible/ }).click();
+  const modelMenu = picker.getByRole('menu', { name: 'Model' });
+  assert.equal(await modelMenu.getByRole('menuitemradio', { name: /Codex/ }).count(), 0);
+  await modelMenu.getByRole('menuitemradio', { name: /DeepSeek/ }).click();
+  await composer.fill('Send with the switched API provider');
+  await composer.press('Enter');
+  await page.getByText('Read complete.', { exact: true }).nth(1).waitFor();
+  assert.equal(calls.at(-1).model, 'other-local-model');
+  assert.equal(workspace.thread(standalone.id).provider, 'deepseek');
+  assert.equal(server.runtime.settings().provider, 'codex');
+  await shot(page, '10-chat-after-saving-codex-default');
+  await button(page, 'New captain').first().click();
+  await dialog.getByText('Codex CLI · CLI default', { exact: true }).waitFor();
+  console.log('Saving the Codex default leaves a regular API thread usable and keeps its model picker.');
 } catch (error) {
   await shot(page, 'failure');
   throw error;

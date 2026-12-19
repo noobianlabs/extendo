@@ -140,6 +140,30 @@ describe('native Codex worker on the web runtime', () => {
     expect(git(repo, 'rev-parse', 'main')).toBe(result.head);
   });
 
+  it('gives a fresh isolated revision turn the original brief, tool result, and report', async () => {
+    const { runtime } = await start('revision');
+    const { worker, done } = await brief('Keep the original message tone.');
+    const approval = await vi.waitFor(() => {
+      const [item] = runtime.agent.approvals(worker.sessionId);
+      expect(item).toMatchObject({ call: { name: 'shell' } });
+      return item!;
+    });
+    expect((await rpc('answer-approval', { sessionId: worker.sessionId, requestId: approval.requestId, decision: 'allow' })).result?.accepted).toBe(true);
+    const first = await done('completed');
+    expect(first.commitResult).toBe('committed');
+    const revision = await request(`/api/crew/${worker.id}/steer`, { text: 'Continue the original task.' });
+    expect(revision.status).toBe(200);
+    const { turnId } = revision.body as { turnId: string };
+    expect(turnId).toEqual(expect.any(String));
+    await vi.waitFor(() => {
+      const end = runtime.sessions.replay(worker.sessionId).findLast(({ type }) => type === 'turn/end');
+      expect(end?.data).toMatchObject({ turnId, outcome: 'completed' });
+    });
+    const messages = runtime.sessions.snapshot(worker.sessionId)?.messages;
+    expect(messages?.filter(({ role }) => role === 'user').map(({ content }) => content))
+      .toEqual(['Keep the original message tone.', 'Continue the original task.']);
+  });
+
   it.each([
     ['crash', 'before completing'],
     ['non-zero-after-completion', 'exited unexpectedly'],

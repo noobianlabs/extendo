@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
-import type { AgentStatus, ApprovalDecision, ApprovalRequest, Command, Ctx, InputAuthor, JsonValue, ModelRequest, ModelUsage, Plugin, Provider, Registry, Session, SessionEventInput, StepRef, Tool, ToolCall, ToolCtx, ToolResult, TurnOutcome } from '@extendo/contracts';
+import type { AgentStatus, ApprovalDecision, ApprovalRequest, Command, Ctx, InputAuthor, JsonValue, ModelRequest, ModelUsage, Plugin, Provider, Registry, Session, SessionEvent, SessionEventInput, StepRef, Tool, ToolCall, ToolCtx, ToolResult, TurnOutcome } from '@extendo/contracts';
 import { createRegistry } from '@extendo/kernel';
 import { projectModelMessages, type SessionStore } from '@extendo/session';
 import { z } from 'zod';
@@ -46,6 +46,7 @@ export interface NativeTurn {
   run(input: {
     sessionId: string;
     prompt: string;
+    priorContext?: string;
     signal: AbortSignal;
     delta(text: string): void;
     tool(call: ToolCall, signal: AbortSignal): Promise<ToolResult>;
@@ -77,6 +78,27 @@ function failCall(call: ToolCall, output: string): ToolResult {
 function toJson(value: unknown): JsonValue {
   const text = JSON.stringify(value);
   return text === undefined ? null : JSON.parse(text) as JsonValue;
+}
+
+const NATIVE_CONTEXT_BYTES = 32 * 1024;
+const NATIVE_CONTEXT_MESSAGES = 24;
+const NATIVE_EXCERPT_CHARS = 4_096;
+
+function nativeContext(events: readonly SessionEvent[]): string | undefined {
+  const excerpts: string[] = [];
+  let remaining = NATIVE_CONTEXT_BYTES - 2;
+  for (const message of projectModelMessages(events).slice(-NATIVE_CONTEXT_MESSAGES).reverse()) {
+    const tool = message.role === 'tool' ? { name: message.result.name, isError: Boolean(message.result.isError) } : undefined;
+    const text = message.role === 'tool' ? JSON.stringify(message.result.output) : message.content;
+    if (!text && !tool) continue;
+    const content = text.length > NATIVE_EXCERPT_CHARS ? text.slice(0, NATIVE_EXCERPT_CHARS) + '…' : text;
+    const entry = JSON.stringify({ role: message.role, ...tool, content });
+    const bytes = Buffer.byteLength(entry) + (excerpts.length ? 1 : 0);
+    if (bytes > remaining) break;
+    excerpts.push(entry);
+    remaining -= bytes;
+  }
+  return excerpts.length ? `[${excerpts.reverse().join(',')}]` : undefined;
 }
 
 export function capabilitiesPlugin(): Plugin {
@@ -322,6 +344,7 @@ export class Agent implements AgentRuntime {
     const sessionId = session.id;
     const add = (event: SessionEventInput) => this.sessions.append(sessionId, event);
     const tools = new Map(native.tools.map((tool) => [tool.name, tool]));
+    const priorContext = nativeContext(this.sessions.replay(sessionId));
     let ref: StepRef | undefined;
     let messageId = '';
     let text = '';
@@ -340,7 +363,7 @@ export class Agent implements AgentRuntime {
     add({ type: 'user/message', data: { turnId, messageId: randomUUID(), content: input, author: options.author } });
     try {
       const final = await native.run({
-        sessionId, prompt: input, signal,
+        sessionId, prompt: input, priorContext, signal,
         delta(delta) {
           signal.throwIfAborted();
           const step = start();

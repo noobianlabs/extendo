@@ -76,7 +76,7 @@ export function App() {
   const projectThreads = threads.filter(({ projectId }) => projectId === project?.id);
   const thread = projectThreads.find(({ id }) => id === activeThread) ?? projectThreads[0];
   const codexCaptain = thread?.role === 'captain' && thread.provider === 'codex';
-  const selection = captain ? forcedProvider ?? data.settings
+  const selection = captain ? data.settings
     : (thread?.role !== 'worker' && !codexCaptain ? forcedProvider : undefined)
       ?? (thread ? { provider: thread.provider, model: thread.model } : data.settings);
   const provider = data.providers.find(({ id }) => id === selection.provider);
@@ -288,7 +288,7 @@ export function App() {
   const saveSettings = async (settings: Settings) => {
     const saved = await api<Settings>('/settings', json('PUT', settings));
     setData((current) => ({ ...current, settings: saved }));
-    setForcedProvider(saved);
+    if (!captain && !data.providers.some(({ id, workerOnly }) => id === saved.provider && workerOnly)) setForcedProvider(saved);
   };
   const updateProviders = (providers: ProviderInfo[]) => {
     setData((current) => ({ ...current, providers }));
@@ -461,7 +461,7 @@ export function App() {
       }}
       provider={provider} model={selection.model ?? provider?.model}
       onSettings={() => setPreferences(true)} onCreate={createCaptain} onClose={() => setCaptain(undefined)} />}
-    <SettingsDialog open={preferences} settings={captain ? selection : data.settings} providers={data.providers} theme={theme} onTheme={setTheme}
+    <SettingsDialog open={preferences} settings={data.settings} providers={data.providers} theme={theme} onTheme={setTheme}
       onSave={saveSettings} onProviders={updateProviders}
       onClose={() => setPreferences(false)} />
     <OpenProjectDialog open={openProject} onSave={saveProject} onClose={() => setOpenProject(false)} />

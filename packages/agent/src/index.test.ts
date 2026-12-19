@@ -81,6 +81,31 @@ function aborted(signal: AbortSignal): Promise<never> {
 }
 
 describe('agent loop', () => {
+  it.each([
+    { size: 1, firstKept: 6, count: 24 },
+    { size: 4_095, firstKept: 28, count: 2 },
+  ])('limits native revision context to the newest $count messages', async ({ size, firstKept, count }) => {
+    for (let index = 0; index < 30; index++) {
+      store.append(sessionId, { type: 'user/message', data: {
+        turnId: `previous-${index}`, messageId: `message-${index}`, content: `${index} ${'界'.repeat(size)}`,
+      } });
+    }
+    const run = vi.fn(async ({ priorContext, prompt }: { priorContext?: string; prompt: string }) => {
+      expect(prompt).toBe('Revise the work');
+      expect(Buffer.byteLength(priorContext!)).toBeLessThanOrEqual(32 * 1024);
+      const entries = JSON.parse(priorContext!) as { content: string }[];
+      expect(entries).toHaveLength(count);
+      expect(entries.map(({ content }) => Number(content.split(' ')[0]))).toEqual(
+        Array.from({ length: count }, (_, index) => firstKept + index),
+      );
+      return 'Revised';
+    });
+    const native = new Agent(loader.ctx, store, { nativeTurn: () => ({ tools: [], run }) });
+    expect(await native.start(sessionId, 'Revise the work', { provider: 'native', model: 'test' }).done)
+      .toMatchObject({ outcome: 'completed' });
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
   it('assembles prompt and tools, then runs a multi-step turn in durable order', async () => {
     await provider([[{ type: 'reasoning-delta', delta: 'inspect' }, text('Looking.'), call, done], [text('Found the notes.'), { type: 'usage', usage: { outputTokens: 3 } }, done]]);
     const order: string[] = [];
