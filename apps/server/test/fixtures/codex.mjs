@@ -73,8 +73,9 @@ for await (const line of createInterface(process.stdin)) {
       approvalPolicy: 'never', sandbox: { type: 'readOnly', networkAccess: false },
     });
   } else if (frame.method === 'turn/start') {
-    const { input, cwd, threadId: incomingThread } = frame.params;
-    assert.equal(cwd, process.cwd());
+    const { input, threadId: incomingThread } = frame.params;
+    // `thread/start` owns the worktree; a `cwd` here is an override Codex 0.179.0 refuses.
+    assert.equal('cwd' in frame.params, false);
     assert.equal(incomingThread, threadId);
     assert.equal(input[0].type, 'text');
     reply(frame.id, { turn: { id: turnId, status: 'inProgress' } });

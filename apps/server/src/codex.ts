@@ -189,8 +189,10 @@ export class CodexWorker {
               { type: 'text', text: `Current request:\n${prompt}`, text_elements: [] },
             ]
             : [{ type: 'text', text: prompt, text_elements: [] }];
+          // Codex 0.179.0 reads a `cwd` here as a thread-settings override and rejects the turn for
+          // an environment it never granted; `thread/start` already owns the assigned worktree.
           const { turn } = await wire.request('turn/start', {
-            threadId, cwd, input,
+            threadId, input,
           }, (frame) => {
             if (early.length >= 24) throw protocolError();
             early.push(frame);
