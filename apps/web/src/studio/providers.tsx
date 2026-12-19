@@ -23,6 +23,7 @@ type Feedback = { tone: 'ok' | 'fail' | 'note'; lead?: string; text: string; det
 
 function stateLabel(provider: ProviderInfo): { text: string; tone: 'local' | 'environment' | 'stored' | 'none' | 'problem' } {
   if (provider.id === 'demo') return { text: 'Simulated', tone: 'local' };
+  if (provider.workerOnly) return { text: provider.configured ? 'CLI login ready' : 'Setup needed', tone: provider.configured ? 'local' : 'none' };
   if (provider.problem && !provider.configured) return { text: 'Key unusable', tone: 'problem' };
   if (provider.source === 'environment') {
     return { text: provider.hint ? `Environment · ${provider.hint}` : 'Environment', tone: 'environment' };
@@ -109,8 +110,9 @@ function ProviderRow({ provider, open, disabled, onToggle, onProviders }: {
         setFeedback({ tone: 'note', text: 'The stored key was removed.' });
       } else {
         const result = await testProviderConnection(provider.id);
+        if (provider.workerOnly) onProviders(await api<ProviderInfo[]>('/providers'));
         setFeedback(result.ok
-          ? { tone: 'ok', text: result.model ? `Answered by ${result.model}` : 'Answered', detail: `${result.latencyMs} ms` }
+          ? { tone: 'ok', text: provider.workerOnly ? 'CLI login detected' : result.model ? `Answered by ${result.model}` : 'Answered', detail: `${result.latencyMs} ms` }
           : failure(result));
       }
     } catch (cause) {
@@ -156,6 +158,11 @@ function ProviderRow({ provider, open, disabled, onToggle, onProviders }: {
       {provider.problem && <p role="status" className={styles.error}><CircleAlert size={15} />{provider.problem}</p>}
       {provider.id === 'demo'
         ? <p className={styles.help}>Demo is scripted. It cannot edit files or run tests in your project.</p>
+        : provider.workerOnly ? <>
+          <p className={styles.help}>Uses the existing login on this machine. No API key is stored by Extendo.</p>
+          <button type="button" className={styles.testButton} disabled={Boolean(busy)}
+            onClick={() => void run('test')}>{busy === 'test' ? 'Checking…' : 'Check CLI login'}</button>
+        </>
         : !provider.fields && !provider.source && provider.configured
           ? <p className={styles.help}>Provided by a mounted plugin. This panel does not store a key for it.</p>
           : <>
@@ -206,7 +213,8 @@ function ProviderRow({ provider, open, disabled, onToggle, onProviders }: {
                   disabled={Boolean(busy) || disabled} onClick={() => setConfirming(true)}>Remove key</button>}
               </>}
           </div>
-          {feedback && <p ref={resultRef} className={styles.providerResult}
+        </>}
+        {feedback && <p ref={resultRef} className={styles.providerResult}
             data-tone={feedback.tone} role={feedback.tone === 'fail' ? 'alert' : 'status'}>
             <span className={styles.stateDot} aria-hidden="true" />
             <span className={styles.resultText}>
@@ -215,8 +223,7 @@ function ProviderRow({ provider, open, disabled, onToggle, onProviders }: {
               {feedback.detail && <>{' · '}<span className={styles.resultMono}>{feedback.detail}</span></>}
             </span>
           </p>}
-          {error && <p role="alert" className={styles.error}><CircleAlert size={15} />{error}</p>}
-        </>}
+        {error && <p role="alert" className={styles.error}><CircleAlert size={15} />{error}</p>}
     </div>}
   </li>;
 }
@@ -236,12 +243,13 @@ export function ProvidersPanel({ providers, selected, disabled, onProviders }: {
   const id = useId();
   const [open, setOpen] = useState<string | undefined>(() =>
     providers.find((provider) => provider.id === selected && provider.id !== 'demo')?.id
+    ?? providers.find((provider) => provider.workerOnly)?.id
     ?? providers.find((provider) => provider.id !== 'demo' && !provider.configured)?.id);
 
   return <section className={styles.providers} aria-labelledby={`${id}-title`}>
     <div className={styles.field}>
       <h3 id={`${id}-title`} className={styles.providerTitle}>Providers · API keys</h3>
-      <p className={styles.help}>Bring a key for any provider. Every key stays in this app&apos;s home directory on this machine.</p>
+      <p className={styles.help}>Connect a CLI login or add an API key. Stored keys stay in this app&apos;s home directory on this machine.</p>
     </div>
     <ul className={styles.providerList}>
       {providers.map((provider) => <ProviderRow key={provider.id} provider={provider} open={open === provider.id}

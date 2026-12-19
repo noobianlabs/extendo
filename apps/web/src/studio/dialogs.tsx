@@ -344,6 +344,9 @@ function SettingsContent({ settings, providers, theme, onTheme, onSave, onProvid
     Boolean(settings.model && settings.model !== providers.find((provider) => provider.id === settings.provider)?.model),
   );
   const [appearance, setAppearance] = useState(theme);
+  useEffect(() => {
+    if (!providerId && settings.provider) setProviderId(settings.provider);
+  }, [providerId, settings.provider]);
   const provider = providers.find((item) => item.id === providerId);
   const modelValue = customModel ? model.trim()
     : providerId === settings.provider && settings.model === provider?.model ? settings.model ?? '' : '';
@@ -378,7 +381,8 @@ function SettingsContent({ settings, providers, theme, onTheme, onSave, onProvid
             <ChevronDown size={14} />
           </div>
           <p className={styles.help} id={`${id}-provider-note`}>
-            {!provider?.configured ? <>
+            {provider?.workerOnly ? <>Uses your local <code>codex login</code>. Create a captain to brief Codex workers directly.</>
+              : !provider?.configured ? <>
               {'No key yet. Add one under API keys below'}
               {provider?.env ? <>{', or set '}<code>{provider.env}</code>{' and restart.'}</> : '.'}
             </> : provider.id === 'demo' ? 'Demo is simulated. It cannot edit or test this repository.'
@@ -391,10 +395,10 @@ function SettingsContent({ settings, providers, theme, onTheme, onSave, onProvid
           <label htmlFor={`${id}-model`}>Default model</label>
           <div className={styles.selectField}>
             <select id={`${id}-model`} value={customModel ? 'custom' : 'default'}
-              disabled={pending || !provider?.configured}
+              disabled={pending || !provider?.configured || provider.workerOnly}
               onChange={(event) => { setCustomModel(event.target.value === 'custom'); setError(''); }}>
               <option value="default">{provider?.model || 'Provider default'}</option>
-              {(providerId !== 'demo' || customModel) && <option value="custom">Custom model…</option>}
+              {!provider?.workerOnly && (providerId !== 'demo' || customModel) && <option value="custom">Custom model…</option>}
             </select>
             <ChevronDown size={14} />
           </div>
@@ -474,6 +478,7 @@ export function CaptainDialog({ project, title, onTitle, provider, model, onSett
         <div className={styles.field}>
           <p className={styles.providerFacts}>{provider?.name ?? 'No provider'} · {model}{provider?.baseUrl && <> · <bdi dir="ltr">{provider.baseUrl}</bdi></>}</p>
           {!ready && <p className={styles.help}>{provider?.id === 'demo' && 'Demo is simulated. '}Choose a configured provider to direct real work.</p>}
+          {provider?.workerOnly && ready && <p className={styles.help}>You brief workers directly; Codex runs only in their worktrees.</p>}
           <button type="button" className={styles.secondary} disabled={pending} onClick={onSettings}>Settings → Providers</button>
         </div>
         {error && <p className={styles.error} role="alert">{error}</p>}

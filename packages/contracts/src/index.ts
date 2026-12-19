@@ -366,6 +366,7 @@ export interface CrewMember {
   approval?: ApprovalRequest;
   latestSettledTurn?: CrewTurnSettlement;
   verification?: VerificationEvidence[];
+  supportsQueue?: false;
   branch?: string;
   /** The branch the worker's own branch was cut from: what its diff is measured against, and where it lands. */
   base?: string;
@@ -446,6 +447,7 @@ export interface ProviderInfo {
   name: string;
   model: string;
   configured: boolean;
+  workerOnly?: boolean;
   /** Where the key came from, when this provider is configured. */
   source?: 'environment' | 'stored';
   /** The key's last characters, when the server chose to reveal them. Never the whole key. */
@@ -460,7 +462,7 @@ export interface ProviderInfo {
   problem?: string;
 }
 
-/** What one live request to a provider's API actually returned. */
+/** What the provider's live connection or local login check actually returned. */
 export interface ProviderTest {
   ok: boolean;
   /** The model that answered, read from the response rather than assumed. */

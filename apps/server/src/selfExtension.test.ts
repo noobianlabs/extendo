@@ -13,7 +13,7 @@ beforeEach(async () => {
   const webRoot = join(directory, 'web');
   mkdirSync(webRoot, { recursive: true });
   writeFileSync(join(webRoot, 'index.html'), '<!doctype html><p>Extendo</p>');
-  server = await startServer({ dataDir: directory, port: 0, env: {}, webRoot });
+  server = await startServer({ dataDir: directory, port: 0, env: {}, webRoot, seed: true });
 });
 
 afterEach(async () => {
@@ -83,7 +83,7 @@ describe('self-extension loop', () => {
     await post('/api/extensions', { name: 'Word count' });
     await server.close();
 
-    server = await startServer({ dataDir: directory, port: 0, env: {}, webRoot: join(directory, 'web') });
+    server = await startServer({ dataDir: directory, port: 0, env: {}, webRoot: join(directory, 'web'), seed: true });
     const live = await (await fetch(server.url + '/api/extensions/tools')).json() as { tools: LiveTool[] };
     expect(live.tools.find(({ name }) => name === 'word_count')?.extensionId).toBe('word-count');
     const state = await (await fetch(server.url + '/api/extensions')).json() as ExtensionState;

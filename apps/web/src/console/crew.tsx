@@ -142,7 +142,7 @@ function Worker({ member, now, onOpenThread, connected, landingRequest, onApprov
   const [showReport, setShowReport] = useState(false);
   const [online, setOnline] = useState(() => navigator.onLine);
   const [text, setText] = useState('');
-  const [mode, setMode] = useState<SteerMode>('queue');
+  const [mode, setMode] = useState<SteerMode>(member.supportsQueue === false ? 'interrupt' : 'queue');
   const [sending, setSending] = useState(false);
   const [revisionTurn, setRevisionTurn] = useState<{ requested: string; previous?: string }>();
   const [note, setNote] = useState<string>();
@@ -493,7 +493,7 @@ function Worker({ member, now, onOpenThread, connected, landingRequest, onApprov
         <button type="submit" className={styles.crewSend} disabled={!available || sending || settling || landing || !text.trim()}
           aria-label="Send to worker">{sending ? '…' : running ? (mode === 'interrupt' ? 'Interrupt' : 'Queue') : 'Send'}</button>
       </div>
-      {running && <div className={styles.crewModes} role="group" aria-label="How to deliver this message">
+      {running && member.supportsQueue !== false && <div className={styles.crewModes} role="group" aria-label="How to deliver this message">
         <button type="button" aria-pressed={mode === 'queue'} className={styles.crewMode}
           onClick={() => setMode('queue')} title="Delivered at the worker's next step boundary">Queue</button>
         <button type="button" aria-pressed={mode === 'interrupt'} className={styles.crewMode}
@@ -539,7 +539,9 @@ export function CrewPanel({ thread, now, onOpenThread, connected = true, landing
         {crew.map((member) => <Worker key={member.threadId} member={member} now={now}
           onOpenThread={onOpenThread} connected={connected}
           landingRequest={landingRequest?.sessionId === thread.sessionId ? landingRequest : undefined} onApproval={onApproval} />)}
-      </ul> : <p className={styles.empty}>No workers yet. Describe the task and ask your captain to delegate.</p>}
+      </ul> : <p className={styles.empty}>{thread?.provider === 'codex'
+        ? 'No workers yet. Write a brief in the composer to start a Codex worker.'
+        : 'No workers yet. Describe the task and ask your captain to delegate.'}</p>}
     </section>
     <section className={styles.group} aria-label="Issues">
       <h3 className={styles.groupHeading}>Issues<span>{needsYou ? `${number.format(needsYou)} need you` : issues.length ? number.format(issues.length) : 'none'}</span></h3>

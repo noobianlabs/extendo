@@ -1,13 +1,13 @@
 # Extendo
 
-A local-first coding workspace built around a typed plugin kernel. Requires Node 24 and pnpm. You don't need a model account or API key to try it.
+A local-first coding workspace built around a typed plugin kernel. Requires Node 24 and pnpm. Try the opt-in demo without a model account or API key.
 
 ```sh
 pnpm install
 pnpm dev
 ```
 
-Open **http://127.0.0.1:5173**. Extendo starts with a Northstar UI demo workspace. The left status board groups threads by what they need — waiting on you, working, queued, in review, failed, done, idle. Open the audit thread and send *Run the three tracks in parallel* to watch a delegated swarm: three child sessions, one running at a time, a patch track that blocks for your approval, a queued track that starts when its turn comes, and steering controls on every running subagent. The preview tab renders the branch's search page; the pull request card shows checks and review state. Demo reads, edits, checks, and pull requests are simulated, and none of them touch your files.
+Open **http://127.0.0.1:5173**. A fresh home has no sample threads. To try the Northstar UI demo, use `pnpm dev --demo`. Open the audit thread and send *Run the three tracks in parallel* to try delegation and approvals. Demo reads, edits, checks, and pull requests are simulated, and none of them touch your files.
 
 For the built application:
 
@@ -15,6 +15,7 @@ For the built application:
 pnpm build
 pnpm test
 node packages/cli/dist/index.js web --port 4310
+node packages/cli/dist/index.js web --demo --port 4310
 node packages/cli/dist/index.js headless "say hello" --provider demo
 ```
 
@@ -50,7 +51,13 @@ how long it took, or the provider's own refusal. A key lives in `$EXTENDO_HOME/s
 0600, is never returned by any route, never written to a session log, and never printed; the panel only
 ever shows its last four characters. An environment variable (`DEEPSEEK_API_KEY`,
 `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) still wins over a stored key, and the panel says so when it does.
-With no key configured, everything runs on the scripted demo provider.
+
+On macOS or Linux, install Codex CLI 0.179.0 or later and run `codex login` on the machine running Extendo.
+In **Settings → Providers**, check the Codex login and select **Codex CLI**. Create a captain in a Git
+project, then send a brief to start a worker in its own worktree. You brief workers directly in this
+mode; there is no separate Codex captain process. Codex can request workspace tools and the existing
+one-shot test approval. It cannot run its own shell or change Git state. In Crew, use **Interrupt**
+to replace a running Codex turn, and review the exact commit before integrating it.
 
 Extendo listens on loopback, stores workspace and session data under `~/.extendo` unless `EXTENDO_HOME`
 is set, and stores provider keys only in that home directory, never in a workspace. Shell commands run as

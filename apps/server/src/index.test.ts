@@ -19,7 +19,7 @@ beforeEach(async () => {
   mkdirSync(join(webRoot, 'assets'), { recursive: true });
   writeFileSync(join(webRoot, 'index.html'), '<!doctype html><p>Extendo fixture</p>');
   writeFileSync(join(webRoot, 'assets', 'sample.js'), 'console.log("fixture");');
-  server = await startServer({ dataDir: directory, port: 0, env: {}, webRoot });
+  server = await startServer({ dataDir: directory, port: 0, env: {}, webRoot, seed: true });
   sockets = [];
 });
 

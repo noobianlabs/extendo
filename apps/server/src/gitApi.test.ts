@@ -21,7 +21,7 @@ async function boot(git?: GitService, { linked = false, seed = true } = {}): Pro
     await mkdir(real);
     await symlink(real, dataDir, 'dir');
   }
-  const server = await startServer({ dataDir, port: 0, env: {}, git, seed });
+  const server = await startServer({ dataDir, port: 0, env: seed ? {} : { OPENAI_API_KEY: 'git-fixture-only' }, git, seed });
   return {
     url: server.url, dataDir, server,
     async close() {

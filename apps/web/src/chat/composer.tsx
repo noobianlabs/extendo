@@ -11,6 +11,7 @@ interface ComposerProps {
   focus?: boolean;
   running: boolean;
   steering: boolean;
+  dispatchWorker?: boolean;
   waiting: boolean;
   loading: boolean;
   needsProvider: boolean;
@@ -24,7 +25,7 @@ interface ComposerProps {
 }
 
 export function Composer({
-  sessionId, focus, running, steering, waiting, loading, needsProvider, connected, providerLabel, suggestion, onSend, onCancel, onOpenSettings, onOpenPalette,
+  sessionId, focus, running, steering, dispatchWorker, waiting, loading, needsProvider, connected, providerLabel, suggestion, onSend, onCancel, onOpenSettings, onOpenPalette,
 }: ComposerProps) {
   const [draft, setDraft] = useState(() => sessionId ? threadDrafts.get(sessionId) ?? '' : '');
   const text = useRef(draft);
@@ -145,7 +146,8 @@ export function Composer({
   }
 
   const hint = loading ? 'Opening session…' : !connected ? 'Reconnecting' : waiting ? 'Waiting for approval'
-    : steering ? 'Send to steer this run' : sending ? 'Sending…' : attaching ? 'Reading file…' : '';
+    : steering ? 'Send to steer this run' : sending ? dispatchWorker ? 'Starting worker…' : 'Sending…' : attaching ? 'Reading file…' : '';
+  const sendLabel = dispatchWorker ? 'Start Codex worker' : steering ? 'Steer this run' : 'Send message';
 
   return (
     <div className={styles.composeDock}>
@@ -186,7 +188,7 @@ export function Composer({
           rows={1}
           maxLength={LIMIT}
           value={draft}
-          placeholder={needsProvider ? 'Draft a message…' : steering ? 'Steer Extendo while it works…' : 'Message Extendo…'}
+          placeholder={needsProvider ? 'Draft a message…' : dispatchWorker ? 'Brief a Codex worker…' : steering ? 'Steer Extendo while it works…' : 'Message Extendo…'}
           onChange={event => {
             updateDraft(event.currentTarget.value);
             if (localError) setLocalError('');
@@ -229,7 +231,7 @@ export function Composer({
               </button>
             )}
             <button type="submit" className={styles.send} disabled={!canSend}
-              title={steering ? 'Steer this run (Enter)' : 'Send message (Enter)'} aria-label={steering ? 'Steer this run' : 'Send message'}>
+              title={`${sendLabel} (Enter)`} aria-label={sendLabel}>
               <ArrowUp size={17} aria-hidden="true" />
             </button>
           </div>
@@ -240,7 +242,7 @@ export function Composer({
         <div className={styles.localError} role="alert"><CircleAlert size={13} aria-hidden="true" /> {localError}</div>
       ) : (
         <div className={styles.composeFoot}>
-          {draft.length >= LIMIT ? 'Message limit reached' : <><kbd>Enter</kbd> to {steering ? 'steer' : 'send'} <span aria-hidden="true">·</span> <kbd>Shift + Enter</kbd> for a new line</>}
+          {draft.length >= LIMIT ? 'Message limit reached' : <><kbd>Enter</kbd> to {dispatchWorker ? 'start a Codex worker' : steering ? 'steer' : 'send'} <span aria-hidden="true">·</span> <kbd>Shift + Enter</kbd> for a new line</>}
         </div>
       )}
     </div>

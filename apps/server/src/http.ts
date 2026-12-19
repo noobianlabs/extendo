@@ -102,11 +102,14 @@ export function createHttpApp(runtime: Runtime, options: HttpOptions = {}): Hono
     if (input.requestId && workspace.thread(input.requestId)) {
       return c.json({ error: 'This request already created a thread. Check the board before trying again.' }, 409);
     }
-    const settings = workspace.settings();
-    const provider = input.provider ?? settings.provider;
+    const settings = runtime.settings();
+    const available = runtime.providers();
+    const saved = available.find(({ id }) => id === settings.provider);
+    const defaultChat = available.find(({ configured, workerOnly }) => configured && !workerOnly);
+    const provider = input.provider ?? (captain || (saved && !saved.workerOnly) ? settings.provider : defaultChat?.id ?? '');
     let model;
     try {
-      model = runtime.model(provider, input.model ?? (settings.provider === provider ? settings.model : undefined));
+      model = runtime.model(provider, input.model ?? (settings.provider === provider ? settings.model : undefined), captain);
     } catch (error) {
       return c.json({ error: error instanceof Error ? error.message : 'Check the provider and model in Settings.' }, 400);
     }
@@ -127,7 +130,7 @@ export function createHttpApp(runtime: Runtime, options: HttpOptions = {}): Hono
     if (!Number.isSafeInteger(afterSeq) || afterSeq < 0) return c.json({ error: 'Invalid event cursor' }, 400);
     return c.json({ events: sessions.replay(id, afterSeq), lastSeq: sessions.lastSeq(id) });
   });
-  app.get('/api/settings', (c) => c.json(workspace.settings()));
+  app.get('/api/settings', (c) => c.json(runtime.settings()));
   app.put('/api/settings', async (c) => {
     const input = await body(() => c.req.json(), settingsInput);
     if (!runtime.providers().some(({ id }) => id === input.provider)) return c.json({ error: 'Unknown provider' }, 400);

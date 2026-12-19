@@ -17,7 +17,7 @@ export const outDir = process.env.EXTENDO_E2E_OUT ?? join(root, 'artifacts');
 export async function boot({ gh, env } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'extendo-e2e-'));
   const server = await startServer({
-    dataDir, port: 0, env: env ?? {}, webRoot: join(root, 'apps/web/dist'),
+    dataDir, port: 0, env: env ?? {}, webRoot: join(root, 'apps/web/dist'), seed: true,
     ...(gh ? { git: new GitService({ gh }) } : {}),
   });
   return {

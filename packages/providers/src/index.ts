@@ -48,6 +48,7 @@ export interface CredentialSink extends StoredStore {
 
 export interface ProvidersOptions {
   env?: NodeJS.ProcessEnv;
+  demo?: boolean;
   /** Where a key typed in the app is kept. Without one the panel can only report the environment. */
   store?: CredentialSink;
   fetch?: typeof globalThis.fetch;
@@ -65,7 +66,7 @@ export function providersPlugin(options: ProvidersOptions = {}): Plugin {
     name: 'providers',
     apply(ctx) {
       const registry = ctx.get<Registry<Provider>>('providers');
-      registry.register(ctx, 'demo', demoProvider(demoDelay(env)));
+      if (options.demo !== false) registry.register(ctx, 'demo', demoProvider(demoDelay(env)));
 
       const disposers = new Map<ChatProviderId, () => void>();
 
@@ -104,7 +105,8 @@ export function providersPlugin(options: ProvidersOptions = {}): Plugin {
       }
 
       const broken = () => (options.store instanceof CredentialStore ? options.store.broken() : undefined);
-      const list = () => resolveProviders(env, options.store?.read() ?? {}, broken()).map(publicInfo);
+      const list = () => resolveProviders(env, options.store?.read() ?? {}, broken())
+        .filter(({ id }) => id !== 'demo' || options.demo !== false).map(publicInfo);
 
       const config: ProviderConfig = {
         list,

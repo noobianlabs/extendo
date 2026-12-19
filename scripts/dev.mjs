@@ -12,7 +12,7 @@ build.once('exit', (code) => {
   process.off('SIGINT', stopBuild);
   process.off('SIGTERM', stopBuild);
   if (code !== 0) { process.exitCode = code ?? 1; return; }
-  const api = spawn(process.execPath, ['packages/cli/dist/index.js', 'web', '--no-open'], options);
+  const api = spawn(process.execPath, ['packages/cli/dist/index.js', 'web', '--no-open', ...process.argv.slice(2)], options);
   const web = spawn(process.execPath, ['apps/web/node_modules/vite/bin/vite.js', 'apps/web'], options);
   const stop = () => {
     api.kill('SIGTERM');

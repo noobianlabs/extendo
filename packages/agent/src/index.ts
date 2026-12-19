@@ -38,11 +38,24 @@ export interface AgentOptions {
   maxSteps?: number;
   contextChars?: number;
   oneShotApprovalMs?: number;
+  nativeTurn?: (provider: string) => NativeTurn | undefined;
+}
+
+export interface NativeTurn {
+  tools: readonly Tool[];
+  run(input: {
+    sessionId: string;
+    prompt: string;
+    signal: AbortSignal;
+    delta(text: string): void;
+    tool(call: ToolCall, signal: AbortSignal): Promise<ToolResult>;
+  }): Promise<string>;
 }
 
 interface RunningTurn {
   controller: AbortController;
   done: Promise<TurnResult>;
+  native: boolean;
 }
 
 type ApprovalResolution = ApprovalDecision | 'expired';
@@ -112,7 +125,8 @@ export class Agent implements AgentRuntime {
     const session = this.sessions.get(sessionId);
     if (!session) throw new Error('Unknown session');
     if (!input.trim()) throw new Error('Message is empty');
-    const provider = this.ctx.get<Registry<Provider>>('providers').get(options.provider);
+    const native = this.options.nativeTurn?.(options.provider);
+    const provider = native ?? this.ctx.get<Registry<Provider>>('providers').get(options.provider);
     if (!provider) throw new Error('Unknown provider');
     this.sessions.resume(sessionId);
     const turnId = randomUUID();
@@ -120,7 +134,7 @@ export class Agent implements AgentRuntime {
     const admitted = { ...options };
     const done = setImmediate().then(() => this.run(session, input, admitted, provider, turnId, controller.signal));
     this.outcomes.delete(sessionId);
-    this.turns.set(sessionId, { controller, done });
+    this.turns.set(sessionId, { controller, done, native: Boolean(native) });
     return { turnId, done };
   }
 
@@ -153,7 +167,8 @@ export class Agent implements AgentRuntime {
   }
 
   steer(sessionId: string, input: string, author?: InputAuthor): boolean {
-    if (!this.turns.has(sessionId) || !input.trim()) return false;
+    const turn = this.turns.get(sessionId);
+    if (!turn || turn.native || !input.trim()) return false;
     const pending = this.steers.get(sessionId) ?? [];
     pending.push({ content: input.trim(), author });
     this.steers.set(sessionId, pending);
@@ -170,7 +185,7 @@ export class Agent implements AgentRuntime {
   }
 
   queue(sessionId: string, input: string, options: SendOptions): boolean {
-    if (!input.trim() || this.queued.has(sessionId)) return false;
+    if (!input.trim() || this.turns.get(sessionId)?.native || this.queued.has(sessionId)) return false;
     this.queued.set(sessionId, { input: input.trim(), options: { ...options } });
     return true;
   }
@@ -303,7 +318,68 @@ export class Agent implements AgentRuntime {
     }
   }
 
-  private async run(session: Session, input: string, options: SendOptions, provider: Provider, turnId: string, signal: AbortSignal): Promise<TurnResult> {
+  private async runNative(session: Session, input: string, options: SendOptions, native: NativeTurn, ctx: Ctx, turnId: string, signal: AbortSignal): Promise<string> {
+    const sessionId = session.id;
+    const add = (event: SessionEventInput) => this.sessions.append(sessionId, event);
+    const tools = new Map(native.tools.map((tool) => [tool.name, tool]));
+    let ref: StepRef | undefined;
+    let messageId = '';
+    let text = '';
+    function start() {
+      if (ref) return ref;
+      messageId = randomUUID();
+      ref = { turnId, stepId: randomUUID() };
+      add({ type: 'step/start', data: ref });
+      return ref;
+    }
+    function end(outcome: TurnOutcome) {
+      if (ref) add({ type: 'step/end', data: { ...ref, outcome } });
+      ref = undefined;
+      text = '';
+    }
+    add({ type: 'user/message', data: { turnId, messageId: randomUUID(), content: input, author: options.author } });
+    try {
+      const final = await native.run({
+        sessionId, prompt: input, signal,
+        delta(delta) {
+          signal.throwIfAborted();
+          const step = start();
+          text += delta;
+          ctx.emit('assistant/delta', { ...step, sessionId, messageId, kind: 'text', delta });
+        },
+        tool: async (call, toolSignal) => {
+          toolSignal.throwIfAborted();
+          const step = start();
+          add({ type: 'assistant/message', data: { ...step, messageId, content: text } });
+          add({ type: 'tool/call', data: { ...step, call } });
+          try {
+            const context: ToolCtx = {
+              ctx, ...step, sessionId, provider: options.provider, model: options.model,
+              interactive: false, cwd: session.cwd, signal: toolSignal,
+            };
+            const result = await this.runTool(call, context, tools, options);
+            add({ type: 'tool/result', data: { ...step, result } });
+            end('completed');
+            return result;
+          } catch (error) {
+            add({ type: 'tool/result', data: { ...step, result: failCall(call, errorMessage(error)) } });
+            end(signal.aborted ? 'cancelled' : 'failed');
+            throw error;
+          }
+        },
+      });
+      signal.throwIfAborted();
+      add({ type: 'assistant/message', data: { ...start(), messageId, content: final } });
+      end('completed');
+      return final;
+    } catch (error) {
+      if (ref) add({ type: 'assistant/attempt', data: { ...ref, content: text, error: errorMessage(error) } });
+      end(signal.aborted ? 'cancelled' : 'failed');
+      throw error;
+    }
+  }
+
+  private async run(session: Session, input: string, options: SendOptions, provider: Provider | NativeTurn, turnId: string, signal: AbortSignal): Promise<TurnResult> {
     const sessionId = session.id;
     const ctx = this.ctx.fork(sessionId);
     const add = (event: SessionEventInput) => this.sessions.append(sessionId, event);
@@ -312,9 +388,11 @@ export class Agent implements AgentRuntime {
     let turnStarted = false;
     try {
       this.setStatus(sessionId, 'working');
-      add({ type: 'turn/start', data: { turnId, provider: provider.id, model: options.model } });
+      add({ type: 'turn/start', data: { turnId, provider: 'stream' in provider ? provider.id : options.provider, model: options.model } });
       turnStarted = true;
-      for (let index = 0; ; index++) {
+      if (!('stream' in provider)) {
+        final = await this.runNative(session, input, options, provider, ctx, turnId, signal);
+      } else for (let index = 0; ; index++) {
         signal.throwIfAborted();
         if (index >= (this.options.maxSteps ?? 12)) throw new Error('Turn exceeded the maximum number of steps');
         const stepId = randomUUID();
