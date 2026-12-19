@@ -76,6 +76,8 @@ describe('Extendo transport', () => {
     expect(await (await post('threads', { projectId: project.id })).json()).toMatchObject({ role: 'standalone', state: 'idle' });
     const git = (...args: string[]) => execFileSync('git', args, { cwd: repo });
     git('init', '-q', '-b', 'release/search');
+    git('config', 'user.email', 'test@extendo.local');
+    git('config', 'user.name', 'Extendo Test');
     expect((await create()).status).toBe(400);
     git('commit', '-q', '--allow-empty', '-m', 'Initial commit');
     expect(await (await fetch(`${server.url}/api/projects/${project.id}/captain-base`)).json()).toEqual({ branch: 'release/search' });
