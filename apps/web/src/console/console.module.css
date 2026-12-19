@@ -1129,6 +1129,49 @@
   overflow: hidden;
 }
 
+.assumption {
+  margin-block: var(--space-2);
+}
+
+.assumptionPanel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+  margin-block-start: var(--space-2);
+  border-inline-start: var(--spine-width) solid var(--border-3);
+  padding: var(--space-1) var(--space-2);
+  color: var(--text);
+  font: var(--type-body);
+  overflow-wrap: anywhere;
+}
+
+.assumptionPanel :is(p, h4) { margin: 0; }
+.assumptionPanel p:empty { position: absolute; }
+
+.assumptionPrediction {
+  inline-size: 100%;
+  min-block-size: var(--row-height);
+  padding: var(--space-2);
+  border: var(--hairline) solid var(--control-border);
+  border-radius: var(--radius);
+  background: var(--inset);
+  color: var(--text);
+  resize: vertical;
+}
+
+.assumptionActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.assumption [aria-disabled="true"] { cursor: default; color: var(--muted-2); background: transparent; }
+.crewMember .assumptionPanel [data-verification-result] summary {
+  font: var(--type-caption);
+  align-content: center;
+  min-block-size: var(--control-height);
+}
+
 .crewEmptyNote,
 .crewNote {
   margin: 0;
@@ -1272,6 +1315,7 @@
   letter-spacing: var(--track-caption);
 }
 
+.assumptionSource,
 .crewMember [data-verification-command],
 .crewMember [data-verification-output] {
   max-block-size: min(30dvh, 16rem);
