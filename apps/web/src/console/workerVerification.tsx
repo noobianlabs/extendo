@@ -67,10 +67,10 @@ const labels: Record<VerificationEvidence['status'], string> = {
   'not-run': 'No test execution recorded',
 };
 
-function RunEvidence({ run }: { run: VerificationEvidence }) {
+export function RunEvidence({ run, expanded }: { run: VerificationEvidence; expanded?: boolean }) {
   const label = labels[run.status];
   if (run.status === 'running') return <p className={styles.crewNote} role="status" data-state="running">{label}</p>;
-  return <details data-state={run.stale ? 'stale' : run.status} data-verification-result>
+  return <details open={expanded} data-state={run.stale ? 'stale' : run.status} data-verification-result>
     <summary>{run.stale ? `Earlier result · ${label}` : label}{run.truncated ? ' · output truncated' : ''}</summary>
     {run.command && <pre className={styles.approvalAsk} dir="ltr" data-verification-command><code>{run.command}</code></pre>}
     <p className={styles.approvalAsk}>Working directory: <code><bdi dir="ltr">{run.cwd}</bdi></code></p>

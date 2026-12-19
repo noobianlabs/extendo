@@ -100,6 +100,39 @@ async function assertRendered(row, label, output) {
   }
 }
 
+function checkpoint(page) {
+  return page.getByRole('region', { name: 'Assumption checkpoint' });
+}
+
+async function expandReview(row, head) {
+  await row.getByRole('button', { name: 'Review change' }).press('Enter');
+  await row.getByText(/^Reviewing /).getByLabel(head, { exact: true }).waitFor();
+  await row.getByRole('button', { name: /added, .* removed: answer\.txt/ }).press('Enter');
+  return row.getByRole('button', { name: 'Check this assumption' });
+}
+
+async function revealCheckpoint(page, opener, prediction, head, run, source) {
+  const panel = checkpoint(page);
+  assert.equal(await panel.count(), 0, 'the checkpoint initially stays closed');
+  await opener.press('Enter');
+  const field = panel.getByRole('textbox', { name: 'What do you predict this change does?' });
+  assert.ok(await field.evaluate((el) => el === document.activeElement), 'the prediction receives focus');
+  assert.equal(await field.inputValue(), '', 'a newly opened checkpoint has no saved prediction');
+  assert.equal(await panel.getByText('Recorded evidence').count(), 0);
+  await field.fill(prediction);
+  await panel.getByRole('button', { name: 'Reveal evidence' }).press('Enter');
+  assert.ok(await panel.getByRole('heading', { name: 'Recorded evidence' }).evaluate((el) => el === document.activeElement));
+  assert.equal(await panel.getByText('answer.txt:1', { exact: true }).count(), 1);
+  assert.equal(await panel.getByText(head.slice(0, 7), { exact: true }).count(), 1);
+  assert.equal(await panel.getByLabel('Source excerpt').textContent(), source);
+  assert.equal(await panel.locator('[data-verification-command]').textContent(), run.command);
+  assert.equal(await panel.getByText('Exit code:').locator('code').textContent(), String(run.exitCode));
+  await panel.locator('summary').filter({ hasText: /^stdout$/ }).press('Enter');
+  await panel.locator('[data-verification-output="stdout"]').waitFor();
+  assert.equal(await panel.locator('[data-verification-output="stdout"]').textContent(), run.stdout);
+  return panel;
+}
+
 async function rpc(app, method, params) {
   const socket = new WebSocket(app.url.replace(/^http:/, 'ws:') + '/ws');
   try {
@@ -212,17 +245,91 @@ setTimeout(() => {
   await assertRendered(row(), 'Command exited 0', passed);
   await shot(page, 'worker-verification-03-reloaded-pass');
 
+  const a = (await workerSnapshot()).latestSettledTurn;
+  const predictionA = 'I expect the answer to stay at 41.';
+  const fileAt = (head) => execFileSync('git', ['show', `${head}:answer.txt`], { cwd: awaiting.worktree, encoding: 'utf8' });
+  for (const theme of ['light', 'dark']) for (const width of [375, 760, 1100, 1440]) {
+    const label = `assumption-${width}-${theme}`;
+    const { context, page: view, problems } = await session(browser, { width, theme });
+    await view.emulateMedia({ reducedMotion: 'reduce' });
+    const crewPanel = await crew(view, app);
+    const member = crewPanel.getByRole('listitem').filter({ hasText: workerTitle }).first();
+    const opener = await expandReview(member, a.head);
+    assert.ok(await member.getByRole('button', { name: 'Integrate into main' }).isEnabled(), `${label}: the checkpoint is not a gate`);
+    const check = await revealCheckpoint(view, opener, predictionA, a.head, passed, fileAt(a.head));
+    await check.getByRole('button', { name: 'Draft a correction' }).press('Enter');
+    assert.equal(await member.getByRole('textbox', { name: `Message ${workerTitle}` }).inputValue(),
+      `answer.txt:1: ${predictionA} · revision ${a.head}`, label);
+    assert.equal(await view.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, label);
+    assert.ok(await check.evaluate((el) => el.scrollWidth <= el.clientWidth + 1), `${label}: evidence does not widen its panel`);
+    assert.match(await check.getByRole('textbox').evaluate((el) => getComputedStyle(el).fontFamily), /Inter/, label);
+    assert.match(await check.getByLabel('Source excerpt').evaluate((el) => getComputedStyle(el).fontFamily), /Geist Mono/, label);
+    await shot(view, label);
+    await view.keyboard.press('Escape');
+    await check.waitFor({ state: 'detached' });
+    assert.ok(await opener.evaluate((el) => el === document.activeElement), `${label}: Escape returns to checkpoint opener`);
+    assert.equal(await crewPanel.isVisible(), true, `${label}: Escape does not close Crew`);
+    assert.deepEqual(problems, []);
+    console.log(`${label}: revealed Git source and saved test, drafted without sending, Escape returned to opener`);
+    await context.close();
+  }
+
+  const openerA = await expandReview(row(), a.head);
+  const workerComposer = row().getByRole('textbox', { name: `Message ${workerTitle}` });
+  const originalDraft = 'An unrelated unsent message.';
+  await workerComposer.fill(originalDraft);
+  const checkA = await revealCheckpoint(page, openerA, predictionA, a.head, passed, fileAt(a.head));
+  const steerRequests = [];
+  page.on('request', (request) => {
+    if (request.url().endsWith(`/api/crew/${awaiting.threadId}/steer`)) steerRequests.push(request);
+  });
+  await checkA.getByRole('button', { name: 'Draft a correction' }).press('Enter');
+  assert.equal(await workerComposer.inputValue(), `${originalDraft} — answer.txt:1: ${predictionA} · revision ${a.head}`);
+  assert.deepEqual(steerRequests, [], 'drafting did not submit to the worker');
+  assert.equal((await workerSnapshot()).latestSettledTurn.turnId, a.turnId, 'drafting did not start a turn');
+  await page.keyboard.press('Escape');
+  await checkA.waitFor({ state: 'detached' });
+  assert.ok(await openerA.evaluate((el) => el === document.activeElement));
+  await revealCheckpoint(page, openerA, predictionA, a.head, passed, fileAt(a.head));
+
   for (const [text, decision, status] of [[revision, 'Allow once', 'failed'], [denial, 'Deny', 'denied']]) {
     await request(app, `/api/crew/${awaiting.threadId}/steer`, { text });
+    if (status === 'failed') {
+      await checkA.waitFor({ state: 'detached' });
+      assert.ok(await openerA.evaluate((el) => el === document.activeElement), 'revision invalidation returns focus to the opener');
+    }
     await row().getByRole('region', { name: `Test approval for ${workerTitle}` }).getByRole('button', { name: decision }).click();
     const run = await evidence(status);
-    panel = await crew(page, app);
     if (status === 'failed') {
       assert.equal(run.exitCode, 9);
       assert.equal(run.stdout, 'fixture stdout: answer=43\n');
+      const b = (await workerSnapshot()).latestSettledTurn;
+      assert.notEqual(b.head, a.head);
+      await row().getByText(/^Branch moved /).waitFor();
+      assert.ok(await openerA.evaluate((el) => el.getAttribute('aria-expanded') === 'false'));
+      await row().getByRole('button', { name: `Review ${b.head.slice(0, 7)}` }).press('Enter');
+      await row().getByText(/^Reviewing /).getByLabel(b.head, { exact: true }).waitFor();
+      assert.equal(await openerA.count(), 0, 'A’s expanded file and checkpoint do not render on B');
+      assert.equal(await workerComposer.inputValue(), originalDraft, 'B restores only the unrelated composer draft');
+      await row().getByRole('button', { name: /added, .* removed: answer\.txt/ }).press('Enter');
+      const openerB = row().getByRole('button', { name: 'Check this assumption' });
+      const checkB = await revealCheckpoint(page, openerB, 'The answer changes again.', b.head, run, fileAt(b.head));
+      assert.equal(await checkB.getByText(predictionA, { exact: true }).count(), 0);
+      assert.equal(await checkB.getByText(passed.stdout.trim(), { exact: true }).count(), 0);
+      await page.keyboard.press('Escape');
+      panel = await crew(page, app);
+      const afterReload = await expandReview(row(), b.head);
+      assert.equal(await checkpoint(page).count(), 0);
+      await afterReload.press('Enter');
+      assert.equal(await checkpoint(page).getByRole('textbox').inputValue(), '');
+      assert.equal(await workerComposer.inputValue(), '');
+      await checkpoint(page).getByRole('button', { name: 'Close checkpoint' }).press('Enter');
+      assert.ok(await afterReload.evaluate((el) => el === document.activeElement));
+      console.log(`assumption revision ${a.head} → ${b.head}: no A checkpoint, prediction, test evidence or draft restored on B`);
       await assertRendered(row(), 'Command failed', run);
       await shot(page, 'worker-verification-04-reloaded-failure');
     } else {
+      panel = await crew(page, app);
       assert.equal(run.command, sentinel);
       assert.equal(run.exitCode, undefined);
       await row().getByText('Test command denied', { exact: true }).waitFor();
