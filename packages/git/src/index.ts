@@ -1,3 +1,4 @@
+import { realpath } from 'node:fs/promises';
 import type {
   BranchDiff, CommitResult, CreateWorktreeResult, FileChange, GitCapabilities, GitHubCliState, IntegrationResult,
   PullRequestResult, PushResult, WorktreeInfo, WorktreeRemoval, WorkspaceStatus,
@@ -304,7 +305,7 @@ export class GitService {
     const forkPoint = await this.git(root, ['rev-parse', '--verify', `${base}^{commit}`]);
     const added = await addWorktree(this.exec, root, { path, branch, base });
     if (added.code !== 0) throw new GitError('failed', added.stderr || 'git could not create the worktree');
-    return { path, branch, base, ...(forkPoint.code === 0 ? { baseCommit: forkPoint.stdout.trim() } : {}) };
+    return { path: await realpath(path), branch, base, ...(forkPoint.code === 0 ? { baseCommit: forkPoint.stdout.trim() } : {}) };
   }
 
   private async allocateBranch(root: string, stem: string): Promise<string> {

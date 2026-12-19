@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
@@ -69,7 +69,8 @@ describe('Extendo transport', () => {
     });
     const project = await (await post('projects', { path: repo })).json() as { id: string };
     expect((await post('projects', { path: repo + '/.' })).status).toBe(201);
-    expect(server.runtime.workspace.projects().filter(({ path }) => path === repo)).toHaveLength(1);
+    const root = realpathSync(repo);
+    expect(server.runtime.workspace.projects().filter(({ path }) => path === root)).toHaveLength(1);
     const input = { projectId: project.id, role: 'captain', title: 'Ship search', requestId: randomUUID() };
     const create = (extra = {}) => post('threads', { ...input, ...extra });
     expect((await create()).status).toBe(400);
@@ -92,7 +93,7 @@ describe('Extendo transport', () => {
     expect(requests.map(({ status }) => status).sort()).toEqual([201, 409]);
     const captain = await requests.find(({ status }) => status === 201)!.json() as Thread;
     expect(captain).toMatchObject({
-      id: input.requestId, role: 'captain', branch: 'release/search', state: 'idle', crew: [], issues: [], cwd: repo,
+      id: input.requestId, role: 'captain', branch: 'release/search', state: 'idle', crew: [], issues: [], cwd: root,
     });
     expect(server.runtime.sessions.lastSeq(captain.sessionId)).toBe(1);
     expect(await server.runtime.viewer.list(project.id)).toHaveLength(2);

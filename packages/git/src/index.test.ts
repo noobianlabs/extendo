@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -284,7 +284,7 @@ describe('worktrees', () => {
     expect((await git.status(created.path)).branch).toBe(created.branch);
 
     const listed = await git.worktrees(path, created.path);
-    expect(listed.map((entry) => entry.path).sort()).toEqual([path, created.path].sort());
+    expect(listed.map((entry) => entry.path).sort()).toEqual([await realpath(path), created.path].sort());
     expect(listed.find((entry) => entry.current)).toMatchObject({ path: created.path, main: false });
 
     await git.removeWorktree(path, created.path);

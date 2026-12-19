@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -155,7 +155,7 @@ it('registers one diff tool and requires an exact one-shot approval for crew.lan
     const approval = await pending();
     expect(await id('main')).toBe(target);
     expect(landings(instance)).toEqual([]);
-    expect(approval).toMatchObject({ oneShot: true, cwd: root, call: { input: { threadId: copy.id, target: 'main', expectedHead: a } } });
+    expect(approval).toMatchObject({ oneShot: true, cwd: realpathSync(root), call: { input: { threadId: copy.id, target: 'main', expectedHead: a } } });
     expect(agent.answer(captain.sessionId, approval.requestId, 'always')).toBe(false);
 
     write(copy.worktree!, 'src/app.ts', 'review B\n');

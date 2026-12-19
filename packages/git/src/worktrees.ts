@@ -1,5 +1,5 @@
 import { realpath } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { WorktreeInfo } from '@extendo/contracts';
 import type { Exec } from './exec.js';
 
@@ -24,10 +24,10 @@ export function parseWorktreeList(output: string): Omit<WorktreeInfo, 'current'>
 export async function listWorktrees(exec: Exec, cwd: string, current?: string): Promise<WorktreeInfo[]> {
   const result = await exec('git', ['worktree', 'list', '--porcelain'], { cwd });
   if (result.code !== 0) return [];
-  const here = current === undefined ? undefined : await realpath(current).catch(() => resolve(current));
-  return parseWorktreeList(result.stdout).map((entry) => ({
-    ...entry,
-    current: here !== undefined && resolve(entry.path) === here,
+  const here = current === undefined ? undefined : await realpath(current).catch(() => undefined);
+  return Promise.all(parseWorktreeList(result.stdout).map(async (entry) => {
+    const path = await realpath(entry.path).catch(() => entry.path);
+    return { ...entry, path, current: path === here };
   }));
 }
 
