@@ -1,5 +1,6 @@
 import { ArrowDown, CircleAlert, Plug, Terminal } from 'lucide-react';
 import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import type { AgentStatus, ApprovalDecision, ApprovalRequest, LiveTool, Message, Subagent } from '@extendo/contracts';
 import { CapabilityStrip } from '../workshop';
 import { Composer } from './composer';
@@ -18,6 +19,9 @@ interface ChatSurfaceProps {
   error?: string;
   providerLabel: string;
   needsProvider?: boolean;
+  providerSetup?: ReactNode;
+  dispatchWorker?: boolean;
+  canSteer?: boolean;
   connected: boolean;
   subagents: Subagent[];
   waitingSubagents: number;
@@ -29,7 +33,7 @@ interface ChatSurfaceProps {
   onOpenReview?: (request: ApprovalRequest) => void;
   onOpenSettings: () => void;
   onOpenPalette: () => void;
-  onSelectDemo: () => void;
+  onSelectDemo?: () => void;
   suggestions?: string[];
   liveTools?: LiveTool[];
   pluginTools?: Map<string, string>;
@@ -39,6 +43,7 @@ interface ChatSurfaceProps {
 
 export function ChatSurface({
   title, sessionId, focusComposer, messages, draft, approvals, status, loading, error, providerLabel, needsProvider = false,
+  providerSetup, dispatchWorker = false, canSteer = true,
   connected, subagents, waitingSubagents, onOpenSubagents, onSubagentApproval,
   onSend, onCancel, onApproval, onOpenReview, onOpenSettings, onOpenPalette, onSelectDemo, suggestions,
   liveTools = [], pluginTools, pluginCount = 0, onOpenWorkshop = () => {},
@@ -51,7 +56,7 @@ export function ChatSurface({
   const [away, setAway] = useState(false);
   const [suggestion, setSuggestion] = useState<{ text: string }>();
   const running = status === 'working' || status === 'waiting' || approvals.length > 0;
-  const steering = status === 'working' && approvals.length === 0;
+  const steering = canSteer && status === 'working' && approvals.length === 0;
   const loadingEmpty = loading && !messages.length && !draft && !approvals.length;
   const approvalsByStep = useMemo(() => {
     const steps = new Map<string, Map<string, ApprovalRequest>>();
@@ -201,12 +206,14 @@ export function ChatSurface({
                 <span className={styles.emptyIcon} aria-hidden="true">
                   {needsProvider ? <Plug size={22} /> : <Terminal size={22} />}
                 </span>
-                <h1>{needsProvider ? 'Connect a provider' : 'What should we work on?'}</h1>
-                <p>{needsProvider ? 'Configure the provider on your local server or try the demo without a key.' : 'Ask Extendo to explore, edit, or test your project.'}</p>
+                <h1>{needsProvider ? 'Connect a provider' : dispatchWorker ? 'Brief a Codex worker' : 'What should we work on?'}</h1>
+                <p>{needsProvider ? providerSetup : dispatchWorker
+                  ? 'Your brief starts a worker in its own Git worktree. The first line names it. Review changes and approve tests in Crew.'
+                  : 'Ask Extendo to explore, edit, or test your project.'}</p>
                 {needsProvider ? (
                   <div className={styles.emptyActions}>
-                    <button type="button" className={styles.primaryButton} onClick={onOpenSettings}>Open settings</button>
-                    <button type="button" className={styles.quietButton} onClick={onSelectDemo}>Try demo</button>
+                    <button type="button" className={styles.primaryButton} onClick={onOpenSettings}>Settings → Providers</button>
+                    {onSelectDemo && <button type="button" className={styles.quietButton} onClick={onSelectDemo}>Try demo</button>}
                   </div>
                 ) : tasks.length > 0 && (
                   <ul className={styles.suggestions} aria-label="Suggested tasks">
@@ -258,6 +265,7 @@ export function ChatSurface({
         focus={focusComposer}
         running={running}
         steering={steering}
+        dispatchWorker={dispatchWorker}
         waiting={status === 'waiting' || Boolean(approvals.length)}
         loading={loading}
         needsProvider={needsProvider}

@@ -4,7 +4,8 @@ The provider boundary is `Provider.stream(request): AsyncIterable<ModelChunk>`. 
 
 | Provider | Key | Configuration |
 | --- | --- | --- |
-| Demo | None | `extendo-demo`; scripted local responses, no real shell, network, or workspace writes |
+| Demo | None | `extendo-demo`; scripted local responses, no real shell, network, or workspace writes. Use `web --demo` to seed the web demo. |
+| Codex CLI | Existing ChatGPT login through `codex login` | The CLI's default OpenAI model, macOS or Linux, worker turns only |
 | Anthropic | `ANTHROPIC_API_KEY` | `ANTHROPIC_MODEL` |
 | OpenAI compatible | `OPENAI_API_KEY` | `OPENAI_BASE_URL` (including the API path such as `/v1`), `OPENAI_MODEL` |
 | DeepSeek | `DEEPSEEK_API_KEY` | `DEEPSEEK_BASE_URL`, `DEEPSEEK_MODEL` |
@@ -33,7 +34,9 @@ DELETE /api/providers/:id
 POST   /api/providers/:id/test
 ```
 
-A thread keeps its own `provider` and `model`, and a crew's workers inherit their captain's, so a thread — or a whole crew — can run on DeepSeek while another runs on the demo. Saving or removing a key mounts or unmounts that adapter on the running kernel, so the next turn uses it without a restart. With no key configured nothing changes: the demo provider stays registered and every thread boots.
+A thread keeps its own `provider` and `model`, and a crew's workers inherit their captain's. Saving or removing a key mounts or unmounts that adapter on the running kernel, so the next turn uses it without a restart. Without a usable provider, the web workspace directs you to setup; it does not switch to Demo.
+
+Codex CLI runs separately from the model streaming adapters. Extendo verifies the CLI's existing login via `account/read`; it does not import the credentials. Setting Codex as the default selects it for new captains without changing the provider of an open chat. A Codex captain accepts human briefs and starts a fresh, isolated app-server turn for each worker brief or revision. Revisions include a bounded excerpt of the worker's prior conversation from Extendo, most recent messages first when deciding what to keep. The CLI confirms the assigned cwd and dynamic-only tool policy before work starts. Its writes go through the workspace file tools, and test commands run only through Extendo's measured, one-shot approval path. An approved test is still local project code running as your user; worktrees do not sandbox that approved command. Git settlement and reviewed-head integration stay in Extendo.
 
 The test route sends one chat completion with the single message `ping` (Anthropic: one message, `max_tokens: 1`) and a `stream: false` request, and only counts a `2xx` when it carries the completion that was asked for — a `200` with an empty body, a login page, or anything else is reported as "answered HTTP 200 without a completion". The request has no token cap, because no one parameter is accepted by every OpenAI-compatible endpoint, so a test may cost a few output tokens.
 

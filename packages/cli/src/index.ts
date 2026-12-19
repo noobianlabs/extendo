@@ -8,7 +8,7 @@ import { createRuntime, defaultDataDir, normalizeOrigin, startServer, type Runti
 import { addPlugin, extensionCatalog, loadProfile } from './profile.js';
 
 const usage = `Usage:
-  extendo web [--port 4310] [--no-open] [--allow-origin <origin>] [--trust-proxy]
+  extendo web [--demo] [--port 4310] [--no-open] [--allow-origin <origin>] [--trust-proxy]
   extendo headless "task" [--provider demo] [--model name] [--cwd path]
   extendo sdk
   extendo plugin add <package>
@@ -51,6 +51,7 @@ async function main() {
       version: { type: 'boolean', short: 'v' },
       'dump-config': { type: 'boolean' },
       'no-open': { type: 'boolean' },
+      demo: { type: 'boolean' },
       'trust-proxy': { type: 'boolean' },
       'allow-origin': { type: 'string', multiple: true },
       port: { type: 'string' },
@@ -88,7 +89,7 @@ async function main() {
       if (!normalizeOrigin(origin)) throw new Error(`Invalid --allow-origin ${origin}: use an exact origin like https://extendo.example.com`);
     }
     const server = await startServer({
-      port, dataDir, cwd, plugins, profile,
+      port, dataDir, cwd, plugins, profile, seed: values.demo,
       allowedOrigins: values['allow-origin'],
       trustProxy: values['trust-proxy'],
     });

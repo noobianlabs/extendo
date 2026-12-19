@@ -4,7 +4,7 @@ import { z } from 'zod';
 import {
   deriveThreadState, fullObjectIdPattern, openTurn, steerInOpenTurn,
   type AgentStatus, type BranchDiff, type CrewMember, type CrewTurnSettlement, type Ctx, type InputAuthor,
-  type Issue, type IssueComment, type IssueState, type Landed, type PullRequest, type Registry, type SteerMode,
+  type Issue, type IssueComment, type IssueState, type Landed, type Provider, type PullRequest, type Registry, type SteerMode,
   type Thread, type Tool, type ToolCtx, type TurnOutcome,
 } from '@extendo/contracts';
 import type { AgentRuntime, SystemSection } from '@extendo/agent';
@@ -13,6 +13,7 @@ import { GitError, type GitService } from '@extendo/git';
 import { crewDiffTool } from './crewDiffTool.js';
 import type { ThreadRow, WorkspaceState } from './state.js';
 import { verificationForTurn, workerTurnOptions, workerVerificationInstructions } from './workerVerification.js';
+import { CODEX } from './codex.js';
 
 export const DEFAULT_MAX_CREW = 4;
 export const MAX_WAIT_MS = 120_000;
@@ -77,6 +78,7 @@ function wakesIn(events: ReturnType<SessionStore['replay']>) {
 export class CrewService {
   private readonly waiters = new Map<string, Set<Waiter>>();
   private readonly settling = new Map<string, Promise<void>>();
+  private readonly creating = new Set<string>();
   private readonly landing = new Set<string>();
   private readonly landingTargets = new Set<string>();
   private readonly maxCrew: number;
@@ -125,7 +127,17 @@ export class CrewService {
     return row;
   }
 
-  async create(captain: ThreadRow, input: { title: string; brief: string; base?: string }): Promise<CrewMemberSummary> {
+  async create(captain: ThreadRow, input: { title: string; brief: string; base?: string }, author: InputAuthor = 'captain'): Promise<CrewMemberSummary & { turnId: string }> {
+    if (this.creating.has(captain.id)) throw new GitError('unsafe', 'A worker checkout is already being created for this captain.');
+    this.creating.add(captain.id);
+    try {
+      return await this.createWorker(captain, input, author);
+    } finally {
+      this.creating.delete(captain.id);
+    }
+  }
+
+  private async createWorker(captain: ThreadRow, input: { title: string; brief: string; base?: string }, author: InputAuthor) {
     const workers = this.options.workspace.workersOf(captain.id).filter((worker) => !worker.archived);
     if (workers.length >= this.maxCrew) {
       throw new Error(`Crew cap reached: ${this.maxCrew} concurrent workers. Archive a worker or wait for one to finish before starting another.`);
@@ -148,9 +160,9 @@ export class CrewService {
     });
     this.options.sessions.move(row.sessionId, worktree.path);
     const worker = { ...row, cwd: worktree.path, worktree: worktree.path };
-    const handle = this.options.agent.start(row.sessionId, input.brief, workerTurnOptions(worker, 'captain'));
+    const handle = this.options.agent.start(row.sessionId, input.brief, workerTurnOptions(worker, author));
     void handle.done.catch((error) => this.options.ctx.logger.warn(`worker ${row.id} failed: ${error instanceof Error ? error.message : String(error)}`));
-    return this.summary(worker);
+    return { ...await this.summary(worker), turnId: handle.turnId };
   }
 
   async list(captain: ThreadRow): Promise<CrewMemberSummary[]> {
@@ -189,6 +201,7 @@ export class CrewService {
         void started.done.catch((error) => this.options.ctx.logger.warn(`worker ${worker.id} failed: ${error instanceof Error ? error.message : String(error)}`));
         return { threadId: worker.id, delivered: 'interrupt' as const, turnId: started.turnId };
       }
+      if (worker.provider === CODEX) throw new GitError('unsafe', 'Wait for Codex to finish, or stop and replace its turn.');
       if (this.options.agent.steer(worker.sessionId, text, author)) {
         this.options.sessions.append(worker.sessionId, { type: 'crew/steer', data: { workerId: worker.id, mode: 'queue', text, turnId } });
         return { threadId: worker.id, delivered: 'queue' as const, turnId };
@@ -467,7 +480,9 @@ export class CrewService {
   }
 
   private deliverWakes(captain: ThreadRow): void {
-    if (this.closed) return;
+    if (this.closed || captain.provider === CODEX) return;
+    const { ctx } = this.options;
+    if (ctx.has('providers') && !ctx.get<Registry<Provider>>('providers').get(captain.provider)) return;
     const status = this.options.agent.status(captain.sessionId);
     if (status === 'working' || status === 'waiting') return;
     const events = this.options.sessions.replay(captain.sessionId);

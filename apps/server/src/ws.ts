@@ -4,6 +4,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { rpcRequestSchema, type InputAuthor, type RpcEventName, type RpcId, type RpcServerFrame, type SteerMode } from '@extendo/contracts';
 import { decideOrigin, describeOrigin, resolveOriginPolicy, type OriginPolicy } from './origin.js';
 import type { Runtime } from './runtime.js';
+import { CODEX } from './codex.js';
 
 const liveEvents = ['session/event', 'agent/status', 'agent/error', 'assistant/delta', 'assistant/tool-call', 'tool/approval', 'tool/approval-answered', 'pull-request/updated'] as const satisfies readonly RpcEventName[];
 
@@ -188,6 +189,14 @@ export function attachRpc(server: Server, runtime: Runtime, policy: OriginPolicy
             if (thread?.archived) return fail('FAILED', 'This thread is archived');
             const mode = request.params.mode ?? 'auto';
             const text = request.params.content;
+            if (thread?.role === 'captain' && thread.provider === CODEX) {
+              runtime.model(CODEX, undefined, true);
+              const title = text.split(/\r?\n/, 1)[0]!.trim().slice(0, 80);
+              const worker = await crew.create(thread, { title, brief: text }, 'person');
+              send(peer, { id, result: { mode: 'started', turnId: worker.turnId } });
+              refresh(sessionId);
+              return;
+            }
             if (thread?.role === 'worker') {
               const captain = thread.captainId ? workspace.thread(thread.captainId) : undefined;
               if (!captain || captain.archived) return fail('FAILED', 'This worker has no active captain');
@@ -200,7 +209,7 @@ export function attachRpc(server: Server, runtime: Runtime, policy: OriginPolicy
               refresh(sessionId);
               return;
             }
-            const settings = workspace.settings();
+            const settings = runtime.settings();
             const provider = request.params.provider ?? thread?.provider ?? settings.provider;
             const model = request.params.model ?? (thread?.provider === provider ? thread.model : settings.provider === provider ? settings.model : undefined);
             const selection = runtime.model(provider, model);

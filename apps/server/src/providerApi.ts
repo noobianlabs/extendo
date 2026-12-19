@@ -5,6 +5,7 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { decideOrigin, isAllowedOrigin, resolveOriginPolicy, type OriginPolicy } from './origin.js';
 import type { Runtime } from './runtime.js';
+import { CODEX } from './codex.js';
 
 const providerId = z.string().trim().min(1).max(64);
 const keyInput = z.object({
@@ -77,26 +78,27 @@ export function createProviderApp(runtime: Runtime, options: ProviderApiOptions 
     return parsed.data;
   }
 
-  app.get('/api/providers', (c) => {
-    const builtins = providerConfig.list();
-    const ids = new Set(builtins.map(({ id }) => id));
-    return c.json([...builtins, ...runtime.providers().filter(({ id }) => !ids.has(id))]);
-  });
+  app.get('/api/providers', (c) => c.json(runtime.providers()));
 
   app.put('/api/providers/:id', async (c) => {
     const target = provider(c.req.param('id'));
+    if (target === CODEX) throw new HTTPException(400, { message: 'Manage Codex authentication in the Codex CLI.' });
     const input = await body(() => c.req.json(), keyInput);
-    return c.json(providerConfig.save(target, input));
+    providerConfig.save(target, input);
+    return c.json(runtime.providers());
   });
 
   app.delete('/api/providers/:id', (c) => {
     const target = provider(c.req.param('id'));
-    return c.json(providerConfig.remove(target));
+    if (target === CODEX) throw new HTTPException(400, { message: 'Manage Codex authentication in the Codex CLI.' });
+    providerConfig.remove(target);
+    return c.json(runtime.providers());
   });
 
   /** One real request to the provider, using the key that is already configured. */
   app.post('/api/providers/:id/test', async (c) => {
     const target = provider(c.req.param('id'));
+    if (target === CODEX && runtime.codex) return c.json(await runtime.codex.test());
     return c.json(await providerConfig.test(target));
   });
 

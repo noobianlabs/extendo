@@ -3,7 +3,7 @@ import { glob, lstat, open, realpath } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 
 const MAX_FILE_BYTES = 65_536;
-export const protectedEntry = (name: string) => /^(?:node_modules|\.git|\.extendo|\.env(?:\..*)?|\.npmrc|\.ssh|\.aws|\.gnupg|\.netrc)$/i.test(name) || /\.(?:pem|key|p12)$/i.test(name);
+export const protectedEntry = (name: string) => /^(?:node_modules|\.git|\.codex|\.extendo|\.env(?:\..*)?|\.npmrc|\.ssh|\.aws|\.gnupg|\.netrc)$/i.test(name) || /\.(?:pem|key|p12)$/i.test(name);
 
 export async function workingPath(cwd: string, path: string, allowMissing = false): Promise<string> {
   if (isAbsolute(path) || /[\x00-\x1f]/.test(path)) throw new Error('Expected a relative workspace path');
@@ -44,7 +44,8 @@ export async function writeText(path: string, content: string, create: boolean):
   const flags = constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
   const handle = await open(path, flags | (create ? constants.O_CREAT | constants.O_EXCL : 0), 0o644);
   try {
-    if (!(await handle.stat()).isFile()) throw new Error('Path is not a regular file');
+    const info = await handle.stat();
+    if (!info.isFile() || info.nlink !== 1) throw new Error('Write target must be a regular file without hard links');
     await handle.writeFile(content, 'utf8');
     await handle.truncate(Buffer.byteLength(content));
   } finally { await handle.close(); }

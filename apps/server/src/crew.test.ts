@@ -368,7 +368,7 @@ describe('CrewService', () => {
   });
 
   it('gives a captain and its workers their role instructions in the system prompt', async () => {
-    const runtime = await createRuntime({ mode: 'web', dataDir: join(directory, 'runtime') });
+    const runtime = await createRuntime({ mode: 'web', dataDir: join(directory, 'runtime'), seed: true });
     const sections = runtime.ctx.get<Registry<SystemSection>>('system');
     const prompt = async (sessionId: string) => {
       const session = runtime.sessions.get(sessionId)!;

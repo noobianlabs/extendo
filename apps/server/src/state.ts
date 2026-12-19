@@ -206,9 +206,9 @@ export class WorkspaceState {
     this.changed(thread);
   }
 
-  settings(): Settings {
+  settings(fallback: Settings = { provider: 'demo' }): Settings {
     const stored = this.db.prepare("SELECT value FROM preferences WHERE key = 'settings'").get();
-    if (!stored) return { provider: 'demo' };
+    if (!stored) return fallback;
     return JSON.parse(String((stored as { value: string }).value)) as Settings;
   }
 

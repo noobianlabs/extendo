@@ -79,7 +79,7 @@ const KEY = 'sk-fixture-4f2c9d1b8a7e';
 beforeEach(async () => {
   directory = mkdtempSync(join(tmpdir(), 'extendo-providers-'));
   stub = await providerStub();
-  server = await startServer({ dataDir: directory, port: 0, env: {} });
+  server = await startServer({ dataDir: directory, port: 0, env: {}, seed: true });
 });
 
 afterEach(async () => {
@@ -164,7 +164,7 @@ describe('the Providers panel’s API', () => {
   it('keeps a stored key across a restart and drops the provider back to unconfigured when it is removed', async () => {
     await put('deepseek', { apiKey: KEY });
     await server.close();
-    server = await startServer({ dataDir: directory, port: 0, env: {} });
+    server = await startServer({ dataDir: directory, port: 0, env: {}, seed: true });
     expect((await providers()).find(({ id }) => id === 'deepseek')).toMatchObject({ configured: true, source: 'stored' });
 
     const removed = await fetch(`${server.url}/api/providers/deepseek`, { method: 'DELETE' });
@@ -185,7 +185,7 @@ describe('the Providers panel’s API', () => {
     }), { mode: 0o600 });
     await server.close();
     server = await startServer({
-      dataDir: directory, port: 0, env: { DEEPSEEK_API_KEY: 'sk-environment-wins-9876', DEEPSEEK_BASE_URL: `${stub.url}/v1` },
+      dataDir: directory, port: 0, seed: true, env: { DEEPSEEK_API_KEY: 'sk-environment-wins-9876', DEEPSEEK_BASE_URL: `${stub.url}/v1` },
     });
 
     const info = (await providers()).find(({ id }) => id === 'deepseek')!;

@@ -29,6 +29,7 @@ export interface ShellProps {
   projects: Project[];
   threads: Thread[];
   providers: ProviderInfo[];
+  workerOnly?: boolean;
   selection: { provider: string; model?: string };
   onSelectModel: (provider: string, model: string) => void;
   projectId?: string;
@@ -521,7 +522,7 @@ function ThreadList({
 }
 
 export function Shell({
-  projects, threads, providers, selection, onSelectModel,
+  projects, threads, providers, workerOnly, selection, onSelectModel,
   projectId, thread, providerLabel, loading, now, rightOpen, onToggleRight,
   onSelectProject, onSelectThread, onNewThread, onNewCaptain, onShowReason, onOpenProject, onOpenPalette, onOpenSettings,
   onOpenWorkshop, workshopOpen,
@@ -625,7 +626,7 @@ export function Shell({
             onSelect={id => { closeNav(); onSelectProject(id); }}
             onOpen={() => { closeNav(); onOpenProject(); }}
           />
-          <button
+          {!workerOnly && <button
             className="extendo-chrome-new"
             type="button"
             disabled={!project || loading}
@@ -635,8 +636,8 @@ export function Shell({
           >
             <Icon icon={Plus} size={16} />
             <span className="extendo-chrome-action-label extendo-chrome-ellipsis" dir="auto">{labels.newThread}</span>
-          </button>
-          <button className="extendo-chrome-command" type="button" disabled={!project || loading}
+          </button>}
+          <button className={workerOnly ? 'extendo-chrome-new' : 'extendo-chrome-command'} type="button" disabled={!project || loading}
             title="New captain" aria-label="New captain" onClick={() => { closeNav(); onNewCaptain(); }}>
             <Icon icon={Users} size={15} />
             <span className="extendo-chrome-action-label extendo-chrome-ellipsis">New captain</span>
@@ -685,10 +686,10 @@ export function Shell({
             <span className="extendo-chrome-settings-leading"><Icon icon={Settings} size={16} /></span>
             <span className="extendo-chrome-action-label extendo-chrome-ellipsis" dir="auto">{labels.settings}</span>
           </button>
-          <ModelPicker providers={providers} selection={selection} onSelect={(next) => {
+          {selection.provider !== 'codex' && <ModelPicker providers={providers} selection={selection} onSelect={(next) => {
             onSelectModel(next.provider, next.model);
             closeNav();
-          }} />
+          }} />}
         </div>
       </aside>
       <div className="extendo-chrome-workspace">

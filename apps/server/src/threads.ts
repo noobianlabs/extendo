@@ -7,6 +7,7 @@ import type { PullRequestReader } from '@extendo/pullrequests';
 import type { SessionStore } from '@extendo/session';
 import type { ThreadRow, WorkspaceState } from './state.js';
 import { verificationForTurn } from './workerVerification.js';
+import { CODEX } from './codex.js';
 
 export interface ThreadViewerOptions {
   workspace: WorkspaceState;
@@ -143,6 +144,7 @@ export class ThreadViewer {
         approval: view.approvals?.[0],
         latestSettledTurn: history.settled,
         verification: verifying && view.worktree ? verificationForTurn(events, verifying, view.worktree) : history.settled?.verification,
+        supportsQueue: worker.provider === CODEX ? false : undefined,
         branch: view.branch,
         base: view.base,
         baseCommit: view.baseCommit,
