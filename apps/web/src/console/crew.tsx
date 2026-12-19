@@ -13,6 +13,7 @@ import { WorkerVerification } from './workerVerification';
 import styles from './console.module.css';
 
 const DiffView = lazy(() => import('../chat/diff'));
+const AssumptionCheck = lazy(() => import('./assumptionCheck'));
 const number = new Intl.NumberFormat();
 
 const issueLabels: Record<IssueState, string> = {
@@ -133,7 +134,7 @@ function Worker({ member, now, onOpenThread, connected, landingRequest, onApprov
   const diff = review.diff;
   const [problem, setProblem] = useState<string>();
   const [conflict, setConflict] = useState<string[]>([]);
-  const [opened, setOpened] = useState<string>();
+  const [opened, setOpened] = useState<{ head: string; path: string }>();
   const [landing, setLanding] = useState(false);
   const [receipt, setReceipt] = useState(member.landed);
   const [uncertain, setUncertain] = useState<{ expectedHead: string; target: string }>();
@@ -142,6 +143,7 @@ function Worker({ member, now, onOpenThread, connected, landingRequest, onApprov
   const [showReport, setShowReport] = useState(false);
   const [online, setOnline] = useState(() => navigator.onLine);
   const [text, setText] = useState('');
+  const [correction, setCorrection] = useState<{ head: string; body: string }>();
   const [mode, setMode] = useState<SteerMode>('queue');
   const [sending, setSending] = useState(false);
   const [revisionTurn, setRevisionTurn] = useState<{ requested: string; previous?: string }>();
@@ -157,6 +159,10 @@ function Worker({ member, now, onOpenThread, connected, landingRequest, onApprov
   const requested = landingArgs(landingRequest);
   const approval = requested?.threadId === member.threadId ? landingRequest : undefined;
   const reviewKey = JSON.stringify([member.threadId, member.branch, base, member.baseCommit, member.latestSettledTurn?.turnId, member.reportAt, approval?.requestId]);
+  const reviewCurrent = available && !revising && open && review.phase === 'current' && review.key === reviewKey;
+  const draft = correction?.head === diff?.head && review.phase !== 'moved' ? correction : undefined;
+  const message = draft?.body ?? text;
+  const draftNeedsReview = !!draft && !reviewCurrent;
   const landedHere = member.landed && (!receipt || member.landed.at >= receipt.at) ? member.landed : receipt;
 
   const load = useCallback((acceptHead?: string) => {
@@ -245,6 +251,7 @@ function Worker({ member, now, onOpenThread, connected, landingRequest, onApprov
   }, [open, available, revising, load]);
 
   useEffect(() => { setOpened(undefined); }, [diff?.head]);
+  useEffect(() => { if (correction && !draft) setCorrection(undefined); }, [correction, draft]);
   useEffect(() => { if (revisionTurn && !revisionPending) setRevisionTurn(undefined); }, [revisionTurn, revisionPending]);
   useEffect(() => {
     if (approval) setOpen(true);
@@ -256,7 +263,7 @@ function Worker({ member, now, onOpenThread, connected, landingRequest, onApprov
     : !open ? 'Open the review before landing.'
     : review.phase === 'failed' ? 'The branch could not be read. Re-read it before landing.'
     : review.phase === 'moved' ? 'Review the new revision before landing.'
-    : review.phase !== 'current' || review.key !== reviewKey ? 'Reading the branch first.'
+    : !reviewCurrent ? 'Reading the branch first.'
     : !base ? 'No integration target was recorded.'
     : diff?.empty ? 'Nothing committed to land.'
     : landedHere?.head === diff?.head ? 'This revision is already landed.'
@@ -312,6 +319,7 @@ function Worker({ member, now, onOpenThread, connected, landingRequest, onApprov
         : result.delivered === 'queue' ? 'Queued — delivered at the worker’s next step.'
         : 'Sent — the worker started a turn with it.');
       setText('');
+      setCorrection(undefined);
     } catch (error) {
       setProblem(messageOf(error));
     } finally {
@@ -321,8 +329,8 @@ function Worker({ member, now, onOpenThread, connected, landingRequest, onApprov
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    const content = text.trim();
-    if (!content || sending || !available || settling || landing) return;
+    const content = message.trim();
+    if (!content || sending || !available || settling || landing || draftNeedsReview) return;
     if (running && mode === 'interrupt') {
       setConfirm({
         request: { title: 'Interrupt the running turn',
@@ -438,21 +446,30 @@ function Worker({ member, now, onOpenThread, connected, landingRequest, onApprov
         <Commits diff={diff} />
         <ul className={styles.crewFiles}>
           {files.map((file) => {
-            const expanded = opened === file.path;
+            const expanded = opened?.head === diff.head && opened.path === file.path;
             const label = `${file.binary ? 'Binary' : `${number.format(file.additions)} added, ${number.format(file.deletions)} removed`}: ${file.path}`;
             return <li key={file.path}>
               <button type="button" className={styles.crewFile} aria-expanded={expanded} aria-label={label}
-                onClick={() => setOpened(expanded ? undefined : file.path)}>
+                onClick={() => setOpened(expanded ? undefined : { head: diff.head, path: file.path })}>
                 <FileRow file={file} expanded={expanded} />
               </button>
               {expanded && (file.binary
                 ? <p className={styles.crewNote}>A binary file. No line-by-line comparison is available.</p>
-                : <Suspense fallback={<p className={styles.crewNote} role="status">Loading diff…</p>}>
-                  <div className={styles.crewDiffBody}>
-                    {file.truncated && <p className={styles.crewNote}>Only the first 256 KiB of each side is shown. Lines beyond that limit are not compared here.</p>}
-                    <DiffView diff={{ path: file.path, before: file.before, after: file.after, additions: file.additions, deletions: file.deletions }} />
-                  </div>
-                </Suspense>)}
+                : <>
+                  {!file.truncated && <Suspense fallback={null}>
+                    <AssumptionCheck key={`${diff.head}:${diff.mergeBase}`} diff={diff} path={file.path}
+                      settlement={member.latestSettledTurn} current={reviewCurrent} onDraft={(head, body) => {
+                        if (!reviewCurrent || diff.head !== head) return;
+                        setCorrection({ head, body: text.trim() ? `${text.trim()} — ${body}` : body });
+                      }} />
+                  </Suspense>}
+                  <Suspense fallback={<p className={styles.crewNote} role="status">Loading diff…</p>}>
+                    <div className={styles.crewDiffBody}>
+                      {file.truncated && <p className={styles.crewNote}>Only the first 256 KiB of each side is shown. Lines beyond that limit are not compared here.</p>}
+                      <DiffView diff={{ path: file.path, before: file.before, after: file.after, additions: file.additions, deletions: file.deletions }} />
+                    </div>
+                  </Suspense>
+                </>)}
             </li>;
           })}
         </ul>
@@ -487,12 +504,19 @@ function Worker({ member, now, onOpenThread, connected, landingRequest, onApprov
     <form className={styles.crewComposer} onSubmit={(event) => void submit(event)}>
       <div className={styles.crewComposerRow}>
         <label className={styles.srOnly} htmlFor={`${id}-message`}>{`Message ${member.title}`}</label>
-        <input id={`${id}-message`} className={styles.crewInput} value={text} disabled={sending}
+        <input id={`${id}-message`} className={styles.crewInput} value={message} disabled={sending}
           placeholder={running ? 'Correct it while it runs…' : 'Send a brief or a correction…'}
-          onChange={(event) => setText(event.target.value)} />
-        <button type="submit" className={styles.crewSend} disabled={!available || sending || settling || landing || !text.trim()}
+          onChange={(event) => {
+            const body = event.target.value;
+            if (draft && body) setCorrection({ ...draft, body });
+            else if (draft) { setCorrection(undefined); setText(''); }
+            else setText(body);
+          }} />
+        <button type="submit" className={styles.crewSend} disabled={!available || sending || settling || landing || draftNeedsReview || !message.trim()}
+          aria-describedby={draftNeedsReview && !sending ? `${id}-draft-block` : undefined}
           aria-label="Send to worker">{sending ? '…' : running ? (mode === 'interrupt' ? 'Interrupt' : 'Queue') : 'Send'}</button>
       </div>
+      {draftNeedsReview && !sending && <p id={`${id}-draft-block`} className={styles.crewNote}>Re-read this revision before sending its drafted correction.</p>}
       {running && <div className={styles.crewModes} role="group" aria-label="How to deliver this message">
         <button type="button" aria-pressed={mode === 'queue'} className={styles.crewMode}
           onClick={() => setMode('queue')} title="Delivered at the worker's next step boundary">Queue</button>
