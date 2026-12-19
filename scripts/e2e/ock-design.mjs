@@ -125,6 +125,8 @@ async function walk(browser, theme, width) {
   mkdirSync(dirname(join(repo, path)), { recursive: true });
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
   git('init', '-q', '-b', 'main');
+  git('config', 'user.email', 'test@extendo.local');
+  git('config', 'user.name', 'Extendo Test');
   writeFileSync(join(repo, path), 'export const example = "brief";\n');
   git('add', path);
   git('commit', '-qm', 'Start a text kit');

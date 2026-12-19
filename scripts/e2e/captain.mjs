@@ -13,6 +13,8 @@ const repo = join(directory, 'search');
 mkdirSync(repo);
 const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
 git('init', '-q', '-b', 'release/search');
+git('config', 'user.email', 'test@extendo.local');
+git('config', 'user.name', 'Extendo Test');
 git('commit', '-q', '--allow-empty', '-m', 'Initial commit');
 const initial = git('rev-parse', 'HEAD');
 const calls = [];
